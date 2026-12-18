@@ -1,0 +1,30 @@
+name: 故障复现
+description: 记录一次可供开发者复测的故障
+title: "[故障] "
+body:
+  - type: input
+    id: build
+    attributes:
+      label: 版本与环境
+      placeholder: 客户端构建号、离线端版本或提交号、Windows 版本、新装或升级
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么触发
+      description: 从哪个界面开始，使用什么舰船、地图、模式，依次做了什么？出现几次，共试了几次？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期和实际表现
+      description: 如果退回登录界面，请写发生时间、时区、最后画面、能否直接重进，并区分卡在排队、回港和退登录。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏后的证据（可选）
+      description: 只贴相关的几行或裁剪后的截图。请勿上传存档、完整日志、游戏文件、账号、密钥或个人目录。

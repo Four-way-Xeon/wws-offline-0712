@@ -1,0 +1,51 @@
+# 开发与验证
+
+## 可独立运行的部分
+
+从仓库根目录执行。Rust 使用支持 Edition 2024 的稳定版与 Windows MSVC 工具链。以下命令中的 `python` 指 Python 3.10 或更新版本。
+
+```powershell
+python -B tools/check_public.py
+python -B tests/test_public_math.py
+cargo test --locked --manifest-path server/Cargo.toml
+cargo build --locked --manifest-path server/Cargo.toml
+powershell.exe -NoProfile -File tools/build_network.ps1
+```
+
+本地已缓存全部依赖时，Cargo 命令可加 `--offline`。测试默认使用 [合成账号定义](../server/fixtures/account.json)，只描述测试所需的最小结构，不替代游戏数据。编译网络辅助程序不需要启动游戏或更改系统网络设置。
+
+有隔离的 Python 2.7.18 环境时，还可以执行以下命令。运行器包含 Python 3 可运行的数学用例，两者的用例数有重叠。
+
+```powershell
+python2 -B -E -s tools/test_public.py
+```
+
+## 本地集成环境
+
+完整回归依赖同一版的原始客户端、离线端生成物和已合并的超战数据。目前没有从原版客户端一步生成全部输入的脚本。只有源码和原版客户端时，请先运行上面的独立测试。不要从他人处索取存档、密钥或整份运行目录。
+
+| 本机相对位置 | 作用 |
+| --- | --- |
+| `server/client/` | 独立的 1219756 测试客户端，含原始资源、配套本地覆盖层、GUI 索引、中文文本和语音 |
+| `server/schema-source/scripts/` | 生成本地实体定义所需的 XML。准备完成并创建 `server/data/` 后，用 Python 3 执行 `server/native_schema.py` |
+| `server/data/` | 本地导出的实体定义、舰船、装备、战斗、地图、技能、装甲等目录。超战测试需要合并版战斗表、科技树、舰船扩展和装甲 |
+| `server/state/native-rts-controls-installed.json` | 与独立客户端中本地覆盖层匹配的模块及校验信息 |
+| `server/state/superships/package/xi-command.json` | 超战界面与特效模块在导入时读取的生成文件 |
+| `tools/python2-2.7.18/tools/python.exe` | 启动脚本预期的 Python 2.7.18 运行环境 |
+| `inputs/research/rts-0712-params.full.json` | 部分导出工具使用的本地参数输入，未随源码分发 |
+
+只在与日常游戏隔离的副本内测试。不要把客户端目录指向原版安装或日常存档。新增数据文件请保持在已忽略的目录内。请保留生成器的校验，客户端和服务端使用同一批生成物。
+
+```powershell
+cargo test --locked --manifest-path server/Cargo.toml --features installed-schema
+python2 -B -E -s -m unittest discover -s tests
+```
+
+若提示缺少 `native-schema.json`、`xi-command.json` 或 `offline_ships.json`，说明本地集成环境缺少对应输入。先检查文件来源和版本，避免用空文件跳过校验。自动化通过只说明所跑的用例通过。测试实机另需配好的回环客户端和本机独立配置，启动入口为 `Start-0712.ps1 -ArenaTest`。该参数分开测试存档，但部分偏好和脚本仍由同一安装共享。
+
+## 构建与发布工具
+
+- `tools/arena_*_export.py`、`server/build_*.py` 等负责生成不同目录，按各文件的解释器和输入要求运行。修改导出数据时请同时修改对应生成器。
+- `tools/ship_asset_builder.py` 等超战转换工具预期 `inputs/client/` 下独立准备的资源以及 `inputs/research/` 下的参数和配套工具。转换会用到 NumPy、Node.js 和匹配的 meshoptimizer 解码器。
+- 客户端核验和安装器构建从环境变量 `WWS0712_STOCK` 读取原版客户端位置。安装器工具另需 Python 3.11+、Pillow、NumPy、旧版安装基准、独立的运行时、已生成的覆盖层和完整的本地构建资源。旧版基准放在 `inputs/`，发布输出为 `dist/`。
+- 这些本地输入和输出均不应提交 Git。运行安装器测试前请检查其中的目标路径并使用专用测试目录，不要在个人安装目录内试跑。

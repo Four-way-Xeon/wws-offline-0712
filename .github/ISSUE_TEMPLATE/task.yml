@@ -1,0 +1,17 @@
+name: 认领修复或补测
+description: 对照协作清单，说明准备验证的范围
+title: "[协作] "
+body:
+  - type: input
+    id: area
+    attributes:
+      label: 目标模块或问题
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: 计划如何复现、修复和验收
+      description: 说明能做的测试，列出还需要其他人协助的部分。请勿上传游戏资源或个人文件。
+    validations:
+      required: true

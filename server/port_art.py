@@ -1,0 +1,92 @@
+"""Read-only access to the 1219756 client's own GUI art, by catalog identifier."""
+import os,struct,zlib
+from native_bootstrap import ROOT
+from port_ships import SHIPS
+from ship_extensions import PACKAGE
+from port_items import ITEMS
+
+PATH=os.path.join(ROOT,'client/res_packages/gui_0001.pkg')
+INDEX=os.path.join(ROOT,'client/bin/1219756/idx/gui.idx')
+
+def index():
+    with open(INDEX,'rb') as f:data=f.read()
+    names,count,vols,_,na,fa,va=struct.unpack_from('<4I3Q',data,16)
+    if data[:4]!='ISFP' or vols!=1:raise ValueError('Expected 1219756 GUI package')
+    length,offset,volume=struct.unpack_from('<3Q',data,16+va)
+    start=16+va+offset
+    if data[start:start+length-1].split('/')[-1]!=os.path.basename(PATH):
+        raise ValueError('Unexpected GUI volume')
+    table={}
+    for i in xrange(names):
+        pos=16+na+32*i
+        n,rel,key,parent=struct.unpack_from('<4Q',data,pos)
+        table[key]=data[pos+rel:pos+rel+n-1],parent
+    catalog={}
+    for i in xrange(count):
+        key,vol,offset,compression,_,size,crc,length=struct.unpack_from('<3Q4IQ',data,16+fa+i*48)
+        name,parent=table[key]
+        if not name.endswith(('.png','.jpg')):continue
+        while parent in table:
+            folder,parent=table[parent]
+            name=folder+'/'+name
+        if vol==volume and compression in (0,5) and length<=8*1024*1024:
+            catalog[name.lower()]=(offset,compression,size,crc,length)
+    return catalog
+
+def manifest(catalog):
+    art={}
+    def bind(key,name):
+        entry=catalog.get('gui/'+name.lower())
+        if entry:art['/art/'+key]=entry
+    for sid,ship in SHIPS.items():
+        bind('s%d.png'%sid,'ship_previews/'+ship['index']+'.png')
+        nation=ship['nation']
+        bind('n'+nation+'.png','nation_flags/big/flag_'+nation+'.png')
+    folders={'Ability':'consumables/consumable_','Camouflage':'camouflages/',
+             'Modernization':'modernization_icons/icon_modernization_','Flags':'signal_flags/',
+             'Ensign':'ensigns/','Permoflage':'permoflages/','Skin':'permoflages/'}
+    for key,item in ITEMS.items():
+        if item['kind'] in folders:
+            bind('i%d.png'%key,folders[item['kind']]+item['name']+'.png')
+    for key,name in [('clan','almanac/almanac_clanbase'),('shop','profile/profile_account'),
+            ('inventory','almanac/almanac_credits'),('armory','browser_bg'),
+            ('base','almanac/almanac_default'),('naval','profile/profile_clubs'),
+            ('carrier','almanac/almanac_cvbg')]:
+        bind('bg-'+key+'.jpg','bg/'+name+'.jpg')
+    for k in ('gold','credits','coal','steel','freexp','elitexp','oil','premium','barCapacity','Crew'):
+        bind(k+'.png','reward_icons/icon_reward_'+('clanResource' if k=='oil' else k)+'.png')
+    return art
+
+ART=manifest(index())
+# Only fixed, catalogued filenames may be served outside gui_0001.pkg.
+def _loose_art():
+    root=os.path.join(ROOT,'client/bin/1219756/res_mods/0.7.12.0/gui')
+    for sid in (int(key) for key in PACKAGE.get('port', {})):
+        code=SHIPS[sid]['index']
+        if len(code)!=7 or not code.isalnum():
+            raise ValueError('Invalid imported artwork identifier')
+        name=os.path.join(root,'ship_previews',code+'.png')
+        if os.path.isfile(name):
+            ART['/art/s%d.png'%sid]=name
+    if 4167593904 in ITEMS:
+        name=os.path.join(root,'permoflages/PCEP121_Permo_11_lvl.png')
+        if os.path.isfile(name):
+            ART['/art/i4167593904.png']=name
+
+_loose_art()
+
+def load(path):
+    if isinstance(ART[path],basestring):
+        with open(ART[path],'rb') as stream:
+            data=stream.read(1024*1024+1)
+        if not data.startswith('\x89PNG\r\n\x1a\n') or len(data)>1024*1024:
+            raise ValueError('Invalid XI artwork')
+        return data
+    offset,compression,size,crc,length=ART[path]
+    with open(PATH,'rb') as f:
+        f.seek(offset)
+        data=f.read(size)
+    if compression:data=zlib.decompress(data,-15)
+    if len(data)!=length or (zlib.crc32(data)&0xffffffff)!=crc:
+        raise ValueError('Corrupt 1219756 artwork')
+    return data

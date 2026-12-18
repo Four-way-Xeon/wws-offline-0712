@@ -1,0 +1,219 @@
+# coding: utf-8
+"""Local pages for the native in-game browser. No online identity or network assets."""
+from __future__ import unicode_literals
+import BaseHTTPServer,SocketServer,threading,os,sqlite3,gettext,cgi,base64,copy,re,struct
+from urlparse import urlsplit,parse_qs
+import port_store,port_ships,port_items,port_changes,port_clan
+import port_art,port_arsenal,port_modifiers
+from native_bootstrap import ROOT
+
+HOST='127.0.0.1:20714'
+BASE='http://'+HOST
+PAGES={'armory':'兵工厂','shop':'高级商店','inventory':'仓库','roster':'军团','guide':'港口指南','tech-tree':'新版科技线',
+       'profile':'账号','results':'近期战绩','settings':'设置'}
+FORM_PAGES=('roster','shop','armory','inventory','settings','tech-tree')
+KINDS={'Flags':'信号旗','Camouflage':'涂装','Ability':'消耗品','Modernization':'升级品','Ensign':'旗帜'}
+NATIONS={'Japan':'日本','USA':'美国','Germany':'德国','Russia':'苏联','United_Kingdom':'英国','Pan_Asia':'泛亚','Poland':'波兰','Commonwealth':'联邦','Italy':'意大利','France':'法国','Pan_America':'泛美'}
+_locale='texts/zh_cn/LC_MESSAGES/global.mo'
+_client=os.path.join(ROOT,'client/bin/1219756')
+_file=os.path.join(_client,'res_mods/0.7.12.0',_locale)
+if not os.path.isfile(_file):
+    _file=os.path.join(_client,'res',_locale)
+with open(_file,'rb') as f:
+    TEXTS=gettext.GNUTranslations(f)
+
+def title(v):
+    for pattern in ('IDS_%s','IDS_TITLE_%s','IDS_DOCK_CONSUME_TITLE_%s'):
+        for field in ('index','name'):
+            key=(pattern%v[field].upper()).encode('ascii')
+            text=TEXTS.ugettext(key)
+            if text!=key:
+                return cgi.escape(text.decode('utf8') if isinstance(text,str) else text,quote=True)
+    if 'species' in v:
+        from port_tech_tree import SHIPS_1511, GOLD_TARGETS
+        ship=SHIPS_1511.get(v['index']) or GOLD_TARGETS.get(v['index'])
+        if ship:
+            return cgi.escape(ship['title'],quote=True)
+    return cgi.escape(v['name'].split('_',1)[-1].replace('_',' '))
+
+def offers(state,page):
+    rows=[]
+    if page=='shop':
+        owned=dict(state['ships'])
+        for sid,s in port_ships.SHIPS.items():
+            if s['group']=='special' and s['costGold']>0:
+                rows.append((sid, NATIONS.get(s['nation'],s['nation'])+'  /  '+str(s['level'])+' 级', title(s),
+                             s['costGold'],'金币','已入港' if owned.get(sid,[False])[0] else '购买'))
+    elif page in ('armory','inventory'):
+        for k,v in port_items.ITEMS.items():
+            kind=v['kind']
+            if kind not in KINDS:continue
+            amount=state['storage'].get(k,0)
+            if page=='inventory':
+                if not amount:continue
+                price=v['costCR']//2
+                label='出售 1 件' if price and kind!='Ensign' else '仅展示'
+            else:
+                if not (v['costCR'] or v['costGold']) or not v.get('canBuy',True) or v.get('hidden') or v.get('slot',0)<0:continue
+                price=v['costCR'] or v['costGold']
+                label='购买 1 件'
+            currency='金币' if page=='armory' and not v['costCR'] else '银币'
+            rows.append((k,KINDS[kind]+'  /  库存 '+str(amount),title(v),price,currency,label))
+    return sorted(rows,key=lambda row:(row[1],row[2]))
+
+def trade(state,page,item,amount=1):
+    if type(amount) not in (int,long) or not 1<=amount<=100:raise ValueError('Invalid amount')
+    if page=='armory' and 0<item<1000:
+        if amount!=1:raise ValueError('One bundle per order')
+        return cgi.escape(port_arsenal.redeem(state,item)['name'])
+    match=next((row for row in offers(state,page) if row[0]==item),None)
+    if not match or match[-1] in ('已入港','仅展示'):raise ValueError('Unavailable offer')
+    if page=='shop':
+        if amount!=1:raise ValueError('One ship per order')
+        port_ships.buy_special(state,item)
+    elif page=='inventory':
+        if amount>state['storage'][item] or state['wallet']['credits']+amount*match[3]>0xffffffff:
+            raise ValueError('Inventory limit exceeded')
+        state['storage'][item]-=amount
+        state['wallet']['credits']+=match[3]*amount
+    else:
+        port_items.debit(state,'gold' if match[4]=='金币' else 'credits',match[3]*amount)
+        state['storage'][item]=state['storage'].get(item,0)+amount
+    return match[2]
+
+from port_catalog import render
+from collections import OrderedDict
+import socket
+
+class LocalHTTP(SocketServer.ThreadingMixIn,BaseHTTPServer.HTTPServer):
+    daemon_threads=True
+    request_queue_size=64
+    def get_request(self):
+        conn,addr=BaseHTTPServer.HTTPServer.get_request(self)
+        conn.settimeout(5)
+        return conn,addr
+
+    def new_form(self,path):
+        value=base64.urlsafe_b64encode(os.urandom(18))
+        with self.writer:
+            self.forms[value]=path
+            while len(self.forms)>64:self.forms.popitem(last=False)
+        return value
+
+class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def log_error(self,format,*args):
+        import sys
+        sys.stderr.write('port http %s\n'%(format%args))
+    def do_GET(self):self.page(False)
+    def do_POST(self):self.page(True)
+    def reply(self,body,mime,cache='no-store'):
+        self.send_response(200)
+        self.send_header('Content-Type',mime)
+        self.send_header('Cache-Control',cache)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        try:self.wfile.write(body)
+        except socket.error:pass  # The player closed CEF during an image request.
+    def submit(self,db,path,params):
+        forms=params.get('form',[])
+        with self.server.writer:
+            if len(forms)!=1 or self.server.forms.get(forms[0])!=path:
+                return '页面已过期或已提交，请检查余额与库存。'
+            del self.server.forms[forms[0]]
+            try:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    before=port_store.read(db)
+                    state=copy.deepcopy(before)
+                    locate=path=='shop' and params.get('operation')==['locate']
+                    if locate:
+                        item=int(params['item'][0])
+                        ship=port_ships.SHIPS[item]
+                        if (ship['group']!='special' or not dict(state['ships']).get(item,(False,))[0] or
+                                item in state.get('locked',{}) or item in state.get('battleLocked',{})):
+                            return '这艘舰船尚未入港或正在战斗，暂时无法选中。'
+                        state['activeShip']=item
+                        msg='已请求选中 %s（%s）。关闭商店后若仍未看到，请清除港口的舰船筛选。'%(title(ship),ship['index'])
+                    elif path=='shop' and params.get('operation') not in (None,['buy']):
+                        raise ValueError('Invalid shop action')
+                    elif path=='roster':
+                        msg=port_clan.apply(state,params)
+                    elif path=='settings':
+                        msg=port_modifiers.apply(state,params)
+                    elif path=='tech-tree':
+                        from port_tech_tree import apply as apply_research
+                        msg=apply_research(state,params)
+                    else:
+                        item=int(params['item'][0])
+                        amount=int(params.get('amount',['1'])[0])
+                        name=trade(state,path,item,amount)
+                        msg={'inventory':'已出售','shop':'已购买','armory':'已入库'}[path]+'　'+name
+                        if path=='shop':
+                            state['activeShip']=item
+                            msg+='（%s）。已入港。若被筛选隐藏，请在港口重置筛选。'%port_ships.SHIPS[item]['index']
+                        if amount>1:msg+=' × '+str(amount)
+                    calls=port_changes.updates(before,state)
+                    if locate and before['activeShip']==item:
+                        calls.append(port_changes.call('receiveActiveShip',struct.pack('<I',item)))
+                    port_store.save(db,state)
+                if calls:self.server.notify(calls)
+                return msg
+            except (ValueError,KeyError,OverflowError) as exc:
+                if path=='roster' and exc.args and isinstance(exc.args[0],unicode):
+                    return cgi.escape(exc.args[0])
+                if path=='settings':
+                    if params.get('operation')==['playerName']:
+                        return port_modifiers.PLAYER_NAME_GUIDE
+                    return '无法保存，请检查数值范围或科技树舰船。'
+                if path=='tech-tree':
+                    return '无法完成，请检查舰船适配、前置配件、经验、银币和船位。'
+                return '无法完成，请检查余额、库存、适用战舰和空位。'
+    def page(self,write):
+        if self.headers.get('Host')!=self.server.host:return self.send_error(400)
+        target=urlsplit(self.path)
+        resource=target.path
+        if not write:
+            if resource in port_art.ART:
+                return self.reply(port_art.load(resource),'image/png' if resource.endswith('.png') else 'image/jpeg','private, max-age=86400')
+            if resource in ('/port.js','/port.css'):
+                with open(os.path.join(ROOT,resource[1:]),'rb') as f:body=f.read()
+                return self.reply(body,'text/css; charset=utf-8' if resource.endswith('.css') else 'application/javascript; charset=utf-8')
+            if resource=='/favicon.ico':
+                self.send_response(204)
+                self.end_headers()
+                return
+        path=resource.strip('/')
+        if path.startswith('roster/'):path='roster'
+        if path not in PAGES:return self.send_error(404)
+        params=None
+        if write:
+            if path not in FORM_PAGES:return self.send_error(405)
+            base='http://'+self.server.host
+            if self.headers.get('Origin',base)!=base or not self.headers.get('Referer',base+'/').startswith(base+'/'):
+                return self.send_error(403)
+            try:n=int(self.headers.get('Content-Length','0'))
+            except ValueError:return self.send_error(400)
+            if not 0<n<=(4096 if path in ('roster','settings') else 256):return self.send_error(400)
+            if self.headers.gettype()!='application/x-www-form-urlencoded':return self.send_error(415)
+            params=parse_qs(self.rfile.read(n),keep_blank_values=True)
+        db=sqlite3.connect(self.server.database)
+        try:
+            msg=self.submit(db,path,params) if write else ''
+            state=port_store.read(db)
+        finally:db.close()
+        nonce=self.server.new_form(path) if path in FORM_PAGES else ''
+        self.reply(render(state,path,nonce,msg),'text/html; charset=utf-8')
+
+def start(notify,port=20714,database=None):
+    http=LocalHTTP((b'127.0.0.1',port),Handler)
+    http.host='127.0.0.1:%d'%http.server_port
+    http.database=database or port_store.DB
+    http.writer=threading.Lock()
+    http.forms=OrderedDict()
+    http.notify=notify
+    thread=threading.Thread(target=http.serve_forever)
+    thread.daemon=True
+    thread.start()
+    return http
+

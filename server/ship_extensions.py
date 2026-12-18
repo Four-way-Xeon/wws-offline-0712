@@ -1,0 +1,187 @@
+"""Read one complete supplemental ship package for the client and server."""
+
+import hashlib
+import json
+import os
+
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+BUILD = 1219756
+CLIENT = os.path.join(ROOT, 'client', 'bin', str(BUILD), 'res_mods', '0.7.12.0')
+SERVER_DATA = os.path.join(ROOT, 'data', 'ship-extensions.json')
+CLIENT_DATA = os.path.join(CLIENT, 'content', 'offline_ships.json')
+BATTLE_FIELDS = ('abilities', 'antiAir', 'armor', 'defenses', 'fires', 'floods',
+                 'secondaries', 'ships', 'visibility')
+
+
+def _read(path):
+    with open(path, 'rb') as stream:
+        return json.load(stream)
+
+
+def _digest(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(1048576), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _asset(relative):
+    path = os.path.realpath(os.path.join(CLIENT, *relative.split('/')))
+    root = os.path.realpath(CLIENT) + os.sep
+    if not relative.startswith('content/') or not os.path.normcase(path).startswith(os.path.normcase(root)):
+        raise ValueError('Invalid supplemental client asset: ' + relative)
+    return path
+
+
+def is_gold_base(base):
+    if base['group'] in ('special', 'specialUnsellable'):
+        return True
+    if base['group'] not in ('upgradeable', 'demoWithoutStats') or base['species'] == 'AirCarrier':
+        return False
+    modules = base['modules'].values()
+    # The shop grants alternate modules in shared inventory. A surface ship
+    # from the tech tree must have a fixed loadout to avoid unlocking upgrades.
+    return not any(module['prev'] for module in modules) and len({module['type'] for module in modules}) == len(modules)
+
+
+def validate(package, client_path=CLIENT_DATA):
+    if package['schema'] != 1 or package['build'] != BUILD:
+        raise ValueError('Incompatible supplemental ship package')
+    if _digest(client_path) != package['clientSha256']:
+        raise ValueError('Client and server supplemental ship packages differ')
+    with open(os.path.join(ROOT, 'state', 'native-rts-controls-installed.json'), 'rb') as stream:
+        override = json.load(stream)
+    if ('scripts/GameParams.pyc' not in override['modules'] or
+            _digest(os.path.join(CLIENT, 'scripts.zip')) != override['sha256']):
+        raise ValueError('Supplemental GameParams loader is unavailable')
+    client = _read(client_path)
+    if client['schema'] != 1 or client['build'] != BUILD:
+        raise ValueError('Incompatible supplemental client parameters')
+    records = {str(row['id']): row for row in client['records'].values()}
+    if len(records) != len(client['records']):
+        raise ValueError('Duplicate supplemental parameter ID')
+    ship_ids = {sid for sid, record in records.items() if record['typeinfo']['type'] == 'Ship'}
+    if ship_ids != set(package['port']):
+        raise ValueError('Client and server supplemental ship lists differ')
+    commanders = package.get('azurCrews', {})
+    crew_ids = {key for key, row in records.items() if row['typeinfo']['type'] == 'Crew'}
+    if (len(crew_ids) != len(commanders) or
+            crew_ids != {str(row['id']) for row in commanders.values()}):
+        raise ValueError('Client and server commander lists differ')
+    for sid, info in commanders.items():
+        record = records[str(info['id'])]
+        ship = package['port'].get(sid)
+        if (not ship or ship['group'] != 'special' or ship['nation'] != record['typeinfo']['nation']
+                or not info['person'].startswith('Azur_')
+                or record['name'] != record['index'] + '_' + info['person']
+                or record['$components']['CrewPersonality']['$set']['personName'] != info['person']):
+            raise ValueError('Invalid bundled commander for ' + sid)
+    stock = _read(os.path.join(ROOT, 'data', 'ships.json'))
+    stock_names = {row['name']: sid for sid, row in stock.items()}
+    stock_modules = {mid for row in stock.values() for mid in row['modules']}
+    known_modules = set(stock_modules)
+    known_modules.update(records)
+    items = _read(os.path.join(ROOT, 'data', 'items.json'))
+    new_items = package.get('items', {})
+    if set(items).intersection(new_items) or not set(new_items).issubset(records):
+        raise ValueError('Conflicting or missing client inventory data')
+    if set(records).intersection(set(stock).union(stock_modules, items)) or set(client['records']).intersection(stock_names):
+        raise ValueError('Supplemental client parameter ID is already registered')
+    items.update(new_items)
+    if any(items.get(sid, {}).get('kind') != 'Ship' for sid in ship_ids):
+        raise ValueError('Missing supplemental ship in port inventory')
+    battle = _read(os.path.join(ROOT, 'data', 'arena_battle.json'))
+    shell_ids = set(battle['shells']).union(package['battle'].get('shells', {}))
+    for table, additions in package['battle'].items():
+        if set(battle[table]).intersection(additions):
+            raise ValueError('Supplemental entries overwrite %s stock IDs' % table)
+    legacy_air = _read(os.path.join(ROOT, 'data', 'arena_air.json'))
+    if set(package['air']).intersection(legacy_air) or not set(package['air']).issubset(package['port']):
+        raise ValueError('Conflicting supplemental carrier deck entries')
+    all_ships = dict(stock)
+    all_ships.update(package['port'])
+    for sid, entry in package['port'].items():
+        record = records[sid]
+        if (record['index'], record['level'], record['typeinfo']['type']) != (entry['index'], entry['level'], 'Ship'):
+            raise ValueError('Client and server ship identity differ: ' + sid)
+        if record['typeinfo']['nation'] != entry['nation'] or record['typeinfo']['species'] != entry['species']:
+            raise ValueError('Client and server ship class differ: ' + sid)
+        group = entry['group']
+        if record['group'] != group or group not in ('start', 'upgradeable', 'upgradeableExclusive', 'special'):
+            raise ValueError('Expected a 1219756 port category: ' + sid)
+        if not 1 <= entry['level'] <= 11:
+            raise ValueError('Invalid supplemental ship tier: ' + sid)
+        if sid in stock:
+            raise ValueError('Supplemental port entry overwrites a stock ship: ' + sid)
+        if group == 'special' and (entry['level'] < 8 or not entry['permoflages'] or
+                                  entry['costGold'] <= 0):
+            raise ValueError('Invalid supplemental gold ship: ' + sid)
+        if any(str(target) not in all_ships for module in entry['modules'].values() for target in module['nextShips']):
+            raise ValueError('Unknown supplemental research destination: ' + sid)
+        if any(mid not in known_modules for mid in entry['modules']):
+            raise ValueError('Missing supplemental client module: ' + sid)
+        if any(items.get(str(key), {}).get('kind') not in ('Camouflage', 'Permoflage', 'Skin')
+               for key in entry['permoflages']):
+            raise ValueError('Missing supplemental finish in port inventory: ' + sid)
+        if entry['species'] == 'Submarine':
+            raise ValueError('Missing 1219756 submarine battle controller: ' + sid)
+        if entry['species'] == 'AirCarrier' and sid not in package['air']:
+            raise ValueError('Missing 1219756 carrier deck configuration: ' + sid)
+        if record.get('$base'):
+            base_id = stock_names.get(record['$base'])
+            base = stock.get(base_id)
+            premium_carrier = (group == 'special' and entry['species'] == 'AirCarrier' and base and
+                               base['group'] == 'special' and base['level'] == 7 and entry['level'] == 8)
+            if (not base or (base['level'] != entry['level'] and not premium_carrier) or
+                    base['nation'] != entry['nation'] or base['species'] != entry['species'] or
+                    set(base['modules']) != set(entry['modules'])):
+                raise ValueError('Incompatible historical ship model: ' + sid)
+            if group == 'special' and not is_gold_base(base):
+                raise ValueError('Incompatible original configuration for gold ship: ' + sid)
+            if entry['species'] == 'AirCarrier' and package['air'][sid] != legacy_air.get(base_id):
+                raise ValueError('Historical carriers must retain the original RTS deck: ' + sid)
+            assets = package['assets'].get(sid, [])
+        elif sid not in package['assets'] or not package['assets'][sid]:
+            raise ValueError('Missing game assets for ' + sid)
+        else:
+            assets = package['assets'][sid]
+            if not any(name.endswith('.model') for name in assets) or not any(name.endswith('.primitives') for name in assets):
+                raise ValueError('Expected 1219756-format models and primitives for ' + sid)
+        for name in assets:
+            if not os.path.isfile(_asset(name)):
+                raise ValueError('Missing supplemental client resource: ' + name)
+        hulls = {mid for mid, module in entry['modules'].items() if module['type'] == '_Hull'}
+        for table in (package['arena']['health'], package['arena']['motion']):
+            if not hulls or not hulls.issubset(table.get(sid, {})):
+                raise ValueError('Incomplete hull parameters for ' + sid)
+        for field in BATTLE_FIELDS:
+            if field == 'abilities':
+                continue
+            if entry['species']=='AirCarrier' and field=='ships' and sid not in package['battle'].get(field, {}):
+                continue
+            if not hulls.issubset(package['battle'][field].get(sid, {})):
+                raise ValueError('Incomplete %s data for %s' % (field, sid))
+        for hull in hulls:
+            mesh = package['battle']['armor'][sid][hull]['mesh']
+            if len(mesh) != 64 or any(char not in '0123456789abcdef' for char in mesh):
+                raise ValueError('Invalid supplemental armor mesh: ' + mesh)
+            if not os.path.isfile(os.path.join(ROOT, 'data', 'armor', mesh + '.armor')):
+                raise ValueError('Missing supplemental armor mesh: ' + mesh)
+            weapon_options = package['battle'].get('ships', {}).get(sid, {}).get(hull, {})
+            for mid, weapon in weapon_options.items():
+                if entry['modules'][mid]['type'] == '_Artillery' and any(str(a[0]) not in shell_ids for a in weapon['ammo']):
+                    raise ValueError('Missing supplemental artillery shell for ' + sid)
+    return package
+
+
+PACKAGE = validate(_read(SERVER_DATA)) if os.path.isfile(SERVER_DATA) else {}
+
+
+def extend(catalog, section):
+    """Add supplemental records bijectively and preserve stock IDs."""
+    for table, records in PACKAGE.get(section, {}).items():
+        if set(catalog[table]).intersection(records):
+            raise ValueError('Supplemental entries overwrite %s stock IDs' % table)
+        catalog[table].update(records)

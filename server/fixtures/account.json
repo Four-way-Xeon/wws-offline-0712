@@ -1,0 +1,17 @@
+{
+  "build": "0.7.12.1219756",
+  "aliases": {},
+  "components": {},
+  "entities": {
+    "PlaceholderA": {"entity_id": 1},
+    "PlaceholderB": {"entity_id": 2},
+    "Account": {
+      "entity_id": 3,
+      "properties": [
+        {"name": "name", "flags": "BASE_AND_CLIENT", "type": {"kind": "STRING"}},
+        {"name": "spaID", "flags": "BASE_AND_CLIENT", "type": {"kind": "INT64"}},
+        {"name": "attrs", "flags": "BASE_AND_CLIENT", "type": {"kind": "UINT64"}}
+      ]
+    }
+  }
+}

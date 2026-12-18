@@ -1,0 +1,291 @@
+# coding: utf-8
+"""15.11 research paths and their playable counterparts in the 1219756 dock."""
+from __future__ import unicode_literals
+
+import cgi
+import json
+import os
+
+from native_bootstrap import ROOT
+import port_ships
+from port_ships import SHIPS
+from ship_extensions import PACKAGE
+
+
+with open(os.path.join(ROOT, 'data', 'modern-tech-tree.json'), 'rb') as stream:
+    tree = json.load(stream)
+SHIPS_1511 = tree['ships']
+TECH_TARGETS = {code: ship for code, ship in SHIPS_1511.items() if ship.get('scope')}
+GOLD_TARGETS = tree.get('goldShips', {})
+SUPPLEMENTAL = PACKAGE.get('port', {})
+COUNTRIES = {
+    'Commonwealth': '联邦', 'Europe': '欧洲', 'France': '法国', 'Germany': '德国',
+    'Italy': '意大利', 'Japan': '日本', 'Netherlands': '荷兰', 'Pan_America': '泛美',
+    'Pan_Asia': '泛亚', 'Russia': '苏联', 'Spain': '西班牙', 'USA': '美国', 'United_Kingdom': '英国',
+}
+CLASSES = {'AirCarrier': '航空母舰', 'Battleship': '战列舰', 'Cruiser': '巡洋舰',
+           'Destroyer': '驱逐舰', 'Submarine': '潜艇'}
+TIERS = ('', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI')
+
+
+def ship_label(code):
+    ship = SHIPS_1511[code] if code in SHIPS_1511 else GOLD_TARGETS[code]
+    return '%s %s' % (TIERS[ship['tier']], ship['title'])
+
+
+def parent_link(code):
+    label = cgi.escape(ship_label(code))
+    if code in TECH_TARGETS:
+        return '<a href="#%s">%s</a>' % (code, label)
+    return label
+
+
+def installed_id(ship):
+    if ship['group'] != 'earlyAccess':
+        if str(ship['id']) in SUPPLEMENTAL:
+            return ship['id']
+        return ship['native']
+
+
+def editor_parents(sid):
+    """Only for F9's full-branch unlock. Never create an uninstalled ship.
+
+    The native destroyers do not reference the new carrier IDs, and PASA028
+    is missing from this build. Walk through missing nodes to the nearest
+    playable parent. Regular research still checks the normal prerequisites.
+    """
+    if str(sid) not in SUPPLEMENTAL:
+        return []
+    spec=TECH_TARGETS.get(SHIPS[sid]['index'])
+    if not spec or spec['id']!=sid or spec['species']!='AirCarrier':
+        return []
+    pending=[spec]
+    seen=set()
+    while pending:
+        next_level=[]
+        options=[]
+        for child in pending:
+            if child['id'] in seen:
+                continue
+            seen.add(child['id'])
+            for code,required in sorted(child['parents'].items()):
+                parent=SHIPS_1511[code]
+                pid=installed_id(parent)
+                if pid is None:
+                    next_level.append(parent)
+                    continue
+                if pid not in SHIPS or SHIPS[pid]['group'] not in port_ships.TREE_GROUPS:
+                    continue
+                fitted=SHIPS[pid]['modules']
+                kinds={m['kind'] for m in parent['modules'].values() if m['id'] in required}
+                mids=[int(m) for m in required if str(m) in fitted]
+                if not mids:
+                    # Renamed RTS hulls have their own original module IDs.
+                    mids=[int(m) for m,v in fitted.items() if v['type'] in kinds]
+                if mids:
+                    mid=max(mids,key=lambda m:(len(list(port_ships._chain(fitted,m))),-m))
+                    options.append((not fitted[str(mid)]['prev'],pid,mid))
+        if options:
+            return options
+        pending=next_level
+    return []
+
+
+def available_parents(ship, dock, storage):
+    for code, modules in sorted(ship['parents'].items()):
+        parent = SHIPS_1511[code]
+        sid = installed_id(parent)
+        if sid not in dock and parent['historical'] in dock:
+            sid = parent['historical']
+        if sid not in dock:
+            continue
+        fitted = SHIPS[sid]['modules']
+        # A renamed RTS entry can use the same class of prerequisite module
+        # while its 1219756 module has a different ID.
+        exact = [str(mid) for mid in modules if str(mid) in fitted]
+        kinds = {record['kind'] for record in parent['modules'].values() if record['id'] in modules}
+        allowed = exact or [mid for mid, record in fitted.items() if record['type'] in kinds]
+        if not modules or any(not fitted[mid]['prev'] or int(mid) in storage for mid in allowed):
+            yield code, sid
+
+
+def field(params, name):
+    values = params.get(name, [])
+    if len(values) != 1:
+        raise ValueError('Missing or repeated ship field')
+    return values[0]
+
+
+def apply(state, params):
+    code = field(params, 'ship')
+    ship = TECH_TARGETS[code]
+    sid = installed_id(ship)
+    if sid is None:
+        raise ValueError('No native ship for this line entry')
+    operation = field(params, 'operation')
+    if operation == 'unlock-super' and sid in port_ships.SUPERSHIPS:
+        if sid in dict(state['ships']):
+            raise ValueError('Ship already researched')
+        port_ships.unlock_branch(state, sid)
+        return '已完成离线研发，可用银币购买。'
+    if operation == 'buy':
+        port_ships.purchase(state, sid, ship['credits'])
+        if sid in port_ships.SUPERSHIPS:
+            import port_crew
+            port_crew.apply(state, 'HireDefaultCrew', {'shipID': sid})
+            return '超级战舰已入港，初始指挥官已就位。'
+        return '舰船已入港'
+    if operation != 'research':
+        raise ValueError('Unknown ship operation')
+    previous = None
+    if ship['group'] != 'start':
+        choices = dict(available_parents(ship, dict(state['ships']), state['storage']))
+        previous = choices[field(params, 'parent')]
+    port_ships.complete_research(state, sid, previous, ship['xp'], True)
+    return '舰船已研发'
+
+
+def compatibility(ship, dock):
+    if ship['group'] == 'earlyAccess':
+        return '15.11 抢先体验'
+    if str(ship['id']) in SUPPLEMENTAL:
+        row = dock.get(ship['id'])
+        if ship['id'] in port_ships.SUPERSHIPS:
+            return '已入港' if row and row[0] else '已研发' if row else '已接入 · %s 银币' % format(ship['credits'], ',')
+        if ship['historical']:
+            status = '已入港' if row and row[0] else '已研发' if row else '已接入'
+            historic = SHIPS[ship['historical']]
+            pending = ship['parents'] and all(installed_id(SHIPS_1511[parent]) is None
+                                              and SHIPS_1511[parent]['historical'] is None
+                                              for parent in ship['parents'])
+            suffix = '，等待前置舰船接入' if pending and not row else ''
+            return '0.7.12 有旧 RTS 航母配置（%s 级） · 新版编号%s%s' % (TIERS[historic['level']], status, suffix)
+        return '0.7.12 已入港' if row and row[0] else '0.7.12 已接入'
+    if ship['native'] is not None:
+        if not ship['sharedHullModules']:
+            return '已有舰船编号，缺少同编号舰体配件'
+        if ship['native'] in dock:
+            return '0.7.12 已入港' if dock[ship['native']][0] else '0.7.12 已研发'
+        return '0.7.12 科技树舰船'
+    if ship['historical'] is not None:
+        old = SHIPS[ship['historical']]
+        row = dock.get(ship['historical'])
+        status = '，已入港' if row and row[0] else '，已研发' if row else ''
+        return '有旧 RTS 航母（%s 级，%s%s）' % (TIERS[old['level']], old['index'], status)
+    return '缺少 0.7.12 舰体与战斗适配'
+
+
+def gold_compatibility(ship, dock):
+    sid = installed_id(ship)
+    if sid is None:
+        if any(model['sharedPath'] for hull in ship.get('models', {}).values() for model in hull):
+            return '有同路径旧版舰体，待适配配装或等级'
+        return '缺少 0.7.12 舰体与战斗适配'
+    if dock.get(sid, (False,))[0]:
+        return '0.7.12 已入港'
+    old = SHIPS[sid]
+    if old['group'] == 'special' and old['costGold'] > 0:
+        if sid in port_ships.AZUR_CREWS:
+            return '0.7.12 舰体、联动涂装、首购舰长及角色语音 · <a href="/shop">高级商店</a>'
+        if str(sid) in SUPPLEMENTAL and ship['historical']:
+            source = '0.7.12 RTS' if ship['species'] == 'AirCarrier' else '0.7.12 原始舰体与涂装'
+            return '%s · <a href="/shop">高级商店</a>' % source
+        return '<a href="/shop">0.7.12 高级商店</a>'
+    return '沿用 0.7.12 原有舰船类别'
+
+
+def actions(ship, code, state, dock, nonce):
+    sid = installed_id(ship)
+    if sid is None or dock.get(sid, (False,))[0]:
+        return ''
+    if sid in dock:
+        controls = '<button name="operation" value="buy">购买 · %s 银币</button>' % format(ship['credits'], ',')
+    else:
+        parent_options = list(available_parents(ship, dock, state['storage']))
+        if ship['group'] != 'start' and not parent_options:
+            return ''
+        controls = ''
+        if parent_options:
+            options = ''.join('<option value="%s">%s</option>' % (parent, cgi.escape(ship_label(parent)))
+                              for parent, unused in parent_options)
+            controls = '<select name="parent" aria-label="研发前置">%s</select>' % options
+        controls += '<button name="operation" value="research">研发 · %s 经验</button>' % format(ship['xp'], ',')
+    return ('<form method="post" action="/tech-tree#%s"><input type="hidden" name="form" value="%s">'
+            '<input type="hidden" name="ship" value="%s">%s</form>') % (code, nonce, code, controls)
+
+
+def super_section(state, dock, nonce):
+    ranks = ('Battleship', 'Cruiser', 'Destroyer', 'AirCarrier')
+    group = [(code, ship) for code, ship in TECH_TARGETS.items() if ship['group'] == 'superShip']
+    if not group:
+        return ''
+    lines = ['<h2 id="superships">XI 级超级战舰</h2>',
+             '<p>每艘占用 1 个船位，购买后配备初始指挥官。共 8 个升级槽，前 6 槽按类别装配，'
+             '第 7、8 槽可自选本舰适用的升级品，同一件不能重复安装。航母使用 0.7.12 RTS 编队。'
+             '可沿原科技线研发，也可用「离线研发」解锁本舰与已接入的前置路线。'
+             '离线研发不扣经验，购买时扣银币。</p>',
+             '<table class="superShips"><thead><tr><th scope="col">舰船</th><th scope="col">国家与舰种</th>'
+             '<th scope="col">原版前置</th><th scope="col">入港</th></tr></thead><tbody>']
+    for code, ship in sorted(group, key=lambda row: (ranks.index(row[1]['species']), row[0])):
+        sid = ship['id']
+        spec = port_ships.SUPERSHIPS.get(sid, {})
+        parent = ', '.join(parent_link(p) for p in sorted(ship['parents']))
+        label = cgi.escape(ship_label(code))
+        alias = spec.get('alias')
+        if alias and alias != ship['title']:
+            label += ' / ' + cgi.escape(alias)
+        nation = COUNTRIES[ship['nation']]
+        status = compatibility(ship, dock)
+        action = actions(ship, code, state, dock, nonce)
+        if spec and sid not in dock:
+            action += ('<form method="post" action="/tech-tree#%s"><input type="hidden" name="form" value="%s">'
+                       '<input type="hidden" name="ship" value="%s">'
+                       '<button name="operation" value="unlock-super">离线研发</button></form>') % (code, nonce, code)
+            if not spec['predecessor']:
+                parent += '<br><small>前置暂未移植</small>'
+        image = '<img src="/art/s%d.png" width="107" height="63" alt="">' % sid if spec else ''
+        lines.append('<tr id="%s"><th scope="row">%s%s<br><small>%s</small></th><td>%s<br>%s</td>'
+                     '<td>%s</td><td>%s%s</td></tr>' % (code, image, label, code, nation,
+                     CLASSES[ship['species']], parent, status, action))
+    return ''.join(lines) + '</tbody></table>'
+
+
+def render(state, nonce):
+    dock = dict(state['ships'])
+    nations = sorted(COUNTRIES, key=COUNTRIES.get)
+    previews = sum(ship['group'] == 'earlyAccess' for ship in TECH_TARGETS.values())
+    sections = ['<section class="guideText techTree"><h1>15.11 舰船移植</h1>',
+                '<p>科技线含超级战舰、航母、潜艇、IX–X 级巡洋舰和战列舰，共 %d 艘正式舰和 %d 艘抢先体验舰。'
+                '航母采用 0.7.12 RTS。</p>' % (len(TECH_TARGETS) - previews, previews),
+                '<div class="techNations" aria-label="按国家查看">']
+    sections.append('<a href="#superships">XI 级超级战舰（%d）</a>' % len(port_ships.SUPERSHIPS))
+    sections.append('<a href="#gold-ships">VIII 级及以上金币舰（%d）</a>' % len(GOLD_TARGETS))
+    sections.extend('<a href="#%s">%s</a>' % (nation, COUNTRIES[nation]) for nation in nations)
+    sections.append('</div>')
+    sections.append(super_section(state, dock, nonce))
+    for nation in nations:
+        ships = sorted(((code, ship) for code, ship in TECH_TARGETS.items()
+                        if ship['nation'] == nation and ship['group'] != 'superShip'),
+                       key=lambda pair: (pair[1]['species'], pair[1]['tier'], pair[0]))
+        sections.append('<h2 id="%s">%s</h2><table><thead><tr>'
+                        '<th scope="col">舰船</th><th scope="col">舰种</th>'
+                        '<th scope="col">直接前置</th><th scope="col">0.7.12 状态</th>'
+                        '</tr></thead><tbody>' % (nation, COUNTRIES[nation]))
+        for code, ship in ships:
+            branches = ', '.join(parent_link(parent) for parent in sorted(ship['parents']))
+            sections.append('<tr id="%s"><th scope="row">%s <small>%s</small></th><td>%s</td>'
+                            '<td>%s</td><td>%s%s</td></tr>' % (code, cgi.escape(ship_label(code)), code,
+                              CLASSES[ship['species']], branches or '—', compatibility(ship, dock),
+                              actions(ship, code, state, dock, nonce)))
+        sections.append('</tbody></table>')
+    sections.append('<h2 id="gold-ships">VIII 级及以上金币舰</h2>'
+                    '<table><thead><tr><th scope="col">舰船</th><th scope="col">国家</th>'
+                    '<th scope="col">舰种</th><th scope="col">0.7.12 状态</th></tr></thead><tbody>')
+    for code, ship in sorted(GOLD_TARGETS.items(), key=lambda pair: (
+            COUNTRIES.get(pair[1]['nation'], pair[1]['nation']), pair[1]['species'], pair[1]['tier'], pair[0])):
+        nation = COUNTRIES.get(ship['nation'], ship['nation'])
+        sections.append('<tr id="%s"><th scope="row">%s <small>%s</small></th><td>%s</td>'
+                        '<td>%s</td><td>%s</td></tr>' % (code, cgi.escape(ship_label(code)), code,
+                            cgi.escape(nation), CLASSES[ship['species']], gold_compatibility(ship, dock)))
+    sections.append('</tbody></table></section>')
+    return ''.join(sections)

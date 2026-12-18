@@ -1,0 +1,28 @@
+[package]
+name = "wws-local-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+installed-schema = []
+
+[dependencies]
+wg-toolkit = { path = "vendor/wg-toolkit-rs/wg-toolkit" }
+rsa = { version = "0.8", features = ["pem"] }
+rand = "0.8"
+serde_json = "1.0"
+blowfish = "0.9"
+flate2 = "1.1"
+pbkdf2 = "0.12"
+sha2 = "0.10"
+subtle = "2.6"
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

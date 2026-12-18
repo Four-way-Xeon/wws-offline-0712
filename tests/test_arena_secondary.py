@@ -1,0 +1,304 @@
+"""Real fitted secondary batteries, P toggle and complete result accounting."""
+import cStringIO
+import json
+import math
+import os
+import struct
+import sys
+import unittest
+
+from test_arena_duel import ArenaCodec, Duel, MUSASHI, HAKURYU, scene, cell, raw
+from test_arena_afterbattle import Battle, unpack
+from arena_effects import CATALOG, PLAYER, BOT
+from arena_secondary import SecondaryBatteries,slot_visible,secondary_targets,secondary_animation
+from arena_fleet import FleetDuel
+from port_ships import _unfitted
+from port_arena import native_ship, opponent
+import arena_afterbattle
+
+
+class SecondaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.w = ArenaCodec()
+
+    def setUp(self):
+        self.addCleanup(setattr,sys,'stdout',sys.stdout)
+        sys.stdout = cStringIO.StringIO()
+
+    def battle(self):
+        ship,bot,air = scene(MUSASHI)
+        ship['secondaries'] = CATALOG['secondaries'][str(MUSASHI)][
+            next(iter(CATALOG['secondaries'][str(MUSASHI)]))]
+        d = Duel(self.w,ship,bot,air)
+        d.next_bot = 10000.
+        d._steer_bot = lambda:None
+        return d
+
+    def actual_animations(self,packets):
+        method=self.w.method('Vehicle','shootATBAGuns',[0])['id']
+        masks=[struct.unpack('<I',raw(p))[0] for p in packets if p['id']==method]
+        return [[i for i in xrange(32) if mask & (1<<i)] for mask in masks]
+
+    def test_animation_mask_is_not_an_ordinal_and_preserves_high_bits(self):
+        for slots in ([],[0],[3],[1,3,5,7,8,10,12,14],[0,15,31]):
+            packets=secondary_animation(self.w,PLAYER,sum(1<<i for i in slots))
+            self.assertEqual(self.actual_animations(packets),[slots] if slots else [])
+
+    def test_native_tracers_use_secondary_mount_bit_and_individual_reload(self):
+        d = self.battle()
+        d.player.yaw=math.pi/2
+        packets = d.tick(.125)
+        guns = d.secondaries.guns[PLAYER]
+        # The two centerline models and the four right-side models are visible.
+        active=[0,1,3,5,7,9]
+        self.assertEqual(d.secondaries.targets[PLAYER],[BOT if i in active else 0 for i in range(len(guns))])
+        self.assertEqual(self.actual_animations(packets),[active])
+        self.assertEqual(len(d.effects.pending),sum(guns[i]['barrels'] for i in active))
+        self.assertTrue(all(e['origin'][2]<=d.player.position[2]+1.e-6 for e in d.effects.pending))
+        for p in packets:
+            if p.get('lengthBytes')==1:
+                self.assertLess(len(raw(p)),255)
+        self.assertTrue(all(e['source']=='secondaryHE' for e in d.effects.pending))
+        self.assertEqual([i for i,t in enumerate(d.secondaries.ready[PLAYER]) if t>.125],active)
+        self.assertEqual(self.actual_animations(d.tick(.25)),[])
+        self.assertEqual(d.shots['secondaryHE'],sum(guns[i]['barrels'] for i in active))
+        shot = self.w.aliases['SHOT']
+        fields = shot['fields']
+        offset = sum(self.w.fixed_size(f['type']) for f in fields[:7])
+        self.assertEqual([f['name'] for f in fields[5:8]],['salvoID','shotID','gunBarrelID'])
+        salvo = sum(self.w.fixed_size(f['type']) for f in fields[:5])
+        size = self.w.fixed_size(dict(kind='SHOT'))
+        barrels = []
+        ids = []
+        for packet in packets:
+            if packet['id']==141:
+                buf = raw(packet)
+                for i in range(ord(buf[0])):
+                    volley,shot_id = struct.unpack_from('<iH',buf,1+i*size+salvo)
+                    self.assertLess(volley,0)
+                    ids.append(shot_id)
+                    barrels.append(ord(buf[1+i*size+offset]))
+        self.assertEqual(len(set(ids)),len(barrels))
+        main = d.effects.shells(d.clock,d.player,d.bot.position,d.guns,0,[0],1)
+        main_ids = [struct.unpack_from('<iH',raw(p),1+i*size+salvo)
+                    for p in main if p['id']==141 for i in range(ord(raw(p)[0]))]
+        self.assertEqual(len(main_ids),3)
+        self.assertTrue(all(v>=0 and k not in ids for v,k in main_ids))
+        self.assertEqual(barrels,[i|128|(b<<5) for i in active for b in range(guns[i]['barrels'])])
+
+    def test_opposite_side_and_centerline_slots_do_not_share_reload(self):
+        d=self.battle()
+        d.player.yaw=math.pi/2
+        d.tick(.125)
+        previous=list(d.secondaries.ready[PLAYER])
+        d.player.yaw=-math.pi/2
+        self.assertEqual(self.actual_animations(d.tick(.25)),[[2,4,6,8]])
+        self.assertEqual([i for i,k in enumerate(d.secondaries.targets[PLAYER]) if k],[0,1,2,4,6,8])
+        self.assertEqual([i for i,t in enumerate(d.secondaries.ready[PLAYER]) if t!=previous[i]],[2,4,6,8])
+
+    def test_manual_priority_selects_visible_enemy_without_changing_primary(self):
+        ship,bot,air=scene(MUSASHI)
+        ship['secondaries']=self.battle().secondaries.guns[PLAYER]
+        extra=dict(id=2002,avatar=4,account=-3,name=':Other:',team=1,ship=bot,
+                   position=(-80.,0.,0.),yaw=0.)
+        d=FleetDuel(self.w,ship,bot,air,[extra],armored=False,
+                    spawns=((0.,0.,0.),(50.,0.,0.)),spawn_headings=(0.,0.))
+        d.sight.is_spotted=lambda team,s:s.visible
+        own=d.fleet.ships[PLAYER]
+        for s in d.fleet.living():s.visible=True
+        d.passive_target=True
+        d.goal=BOT
+        def lock(kind,ident):
+            d.handle(44,cell()+struct.pack('<BBq3f',1,kind,ident,0.,0.,0.))
+        def active(expected):
+            self.assertEqual(self.actual_animations(d._secondaries()),expected)
+            return [(i,k) for i,k in enumerate(own.secondary_targets) if k]
+        lock(3,2002)
+        self.assertEqual(d.secondary_goal,2002)
+        self.assertEqual(active([[0,1,2,4,6,8]]),[(i,2002) for i in (0,1,2,4,6,8)])
+        self.assertEqual(d.goal,BOT)
+        self.assertEqual(d.shots_by_owner[PLAYER]['secondaryHE'],15)
+        self.assertTrue(all(e['origin'][0]<=0. for e in d.effects.pending))
+        lock(0,0)
+        self.assertEqual(d.secondary_goal,0)
+        self.assertEqual(active([[3,5,7,9]]),[(i,BOT) for i in (0,1,3,5,7,9)])
+        self.assertEqual(d.shots_by_owner[PLAYER]['secondaryHE'],24)
+        d.fleet.ships[2002].visible=False
+        lock(3,2002)
+        self.assertEqual(d.secondary_goal,0)
+        lock(3,PLAYER)
+        self.assertEqual(d.secondary_goal,0)
+        d.aa=False
+        self.assertEqual(active([]),[])
+
+    def test_two_brothers_shared_contact_blocked_then_clear(self):
+        from arena_terrain import for_map
+        from arena_effects import shift,distance
+        from BattleDefinitions import map_catalog
+        from port_ships import SHIPS
+        if 4178491216 not in SHIPS:
+            self.skipTest('XI ships are supplied with the installed expansion')
+        terrain = for_map(map_catalog()['20_NE_two_brothers']['resource'])
+        ship,unused,air = scene(4178491216)
+        row = _unfitted(True)
+        conde = native_ship(dict(ships=[(4178491216,row)],crews=(0,[],({},))),4178491216)
+        satsuma = native_ship(dict(ships=[(4178523856,row)],crews=(0,[],({},))),4178523856)
+        a = (50.,0.,170.)
+        hidden = shift(a,math.radians(258.),7.9/.03)
+        clear = shift(a,math.radians(274.),7.9/.03)
+        ally = dict(id=1002,avatar=4,account=-3,name=':Spotter:',team=0,ship=ship,
+                    position=shift(hidden,0.,35.),yaw=0.)
+        d = FleetDuel(self.w,conde,satsuma,air,[ally],armored=False,
+                      spawns=(a,clear),spawn_headings=(0.,0.),terrain=terrain)
+        d.passive_target = True
+        d.aa = True
+        own,target = d.fleet.ships[PLAYER],d.fleet.ships[BOT]
+        d.vision(True)
+        self.assertTrue(target.visible)
+        lock = cell('BBq3f',1,3,BOT,0.,0.,0.)
+        d.handle(44,lock)
+        self.assertEqual(d.secondary_goal,BOT)
+        self.assertTrue(self.actual_animations(d._secondaries()))
+        previous = list(own.secondary_ready)
+        pending = len(d.effects.pending)
+        d.goal = BOT
+        d.clock = 40.
+        d.bot.position = hidden
+        d.vision()
+        self.assertTrue(target.visible)
+        self.assertAlmostEqual(distance(a,hidden)*.03,7.9)
+        packets = d._secondaries()
+        self.assertEqual((d.goal,d.secondary_goal),(BOT,0))
+        self.assertFalse(any(own.secondary_targets))
+        self.assertFalse(self.actual_animations(packets))
+        self.assertIn(self.w.property('Vehicle','atbaTargets',[0]*len(conde['secondaries'])),packets)
+        self.assertIn(self.w.method('Avatar','onChatMessage',[0,'offline_atba_clear','',str(BOT)]),packets)
+        self.assertTrue(d.handle(44,lock))
+        for i in xrange(60):
+            d.clock += .2
+            self.assertFalse(self.actual_animations(d._secondaries()))
+        self.assertEqual((d.secondary_goal,own.secondary_ready,len(d.effects.pending)),(0,previous,pending))
+        d.bot.position = clear
+        d.vision()
+        self.assertTrue(self.actual_animations(d._secondaries()))
+
+    def test_smoke_blocks_duel_and_only_clear_fleet_contact_is_selected(self):
+        from arena_smoke import SmokePuff
+        def screen(x):
+            return SmokePuff(100000,(x,0.,0.),dict(radius=10.,height=4.,startDelayTime=0.,
+                lifeTime=10.,spawnPointEffect=0,livePointEffect=0),0.)
+        d = self.battle()
+        d.player.position,d.bot.position = (0.,0.,0.),(-60.,0.,0.)
+        d.player.yaw = 0.
+        d.passive_target = True
+        d.sight.flags = lambda *args:1
+        d.secondary_goal = BOT
+        d.smoke.puffs.append(screen(-30.))
+        d.secondaries.tick()
+        self.assertEqual(d.secondary_goal,0)
+        self.assertFalse(any(d.secondaries.targets[PLAYER]))
+        d.smoke.puffs[:] = []
+        d.secondaries.tick()
+        self.assertTrue(any(d.secondaries.targets[PLAYER]))
+        ship,bot,air = scene(MUSASHI)
+        ship['secondaries'] = d.secondaries.guns[PLAYER]
+        other = dict(id=2002,avatar=4,account=-3,name=':Other:',team=1,ship=bot,
+                     position=(80.,0.,0.),yaw=0.)
+        d = FleetDuel(self.w,ship,bot,air,[other],armored=False,spawns=((0.,0.,0.),(-60.,0.,0.)),spawn_headings=(0.,0.))
+        d.sight.is_spotted = lambda *args:True
+        d.smoke.puffs.append(screen(-30.))
+        d.secondary_goal = BOT
+        d._secondaries()
+        self.assertEqual(d.secondary_goal,0)
+        self.assertEqual(set(d.fleet.ships[PLAYER].secondary_targets)-{0},{2002})
+
+    def test_duel_cannot_relock_a_hidden_marker_from_a_delayed_click(self):
+        d = self.battle()
+        lock = cell('BBq3f',1,3,BOT,0.,0.,0.)
+        d.vision(True)
+        d.handle(44,lock)
+        self.assertEqual(d.secondary_goal,BOT)
+        d.bot.position=(1500.,0.,-1500.)
+        d.vision()
+        self.assertEqual(d.secondary_goal,0)
+        d.handle(44,lock)
+        self.assertEqual(d.secondary_goal,0)
+
+    def test_staged_hannover_mirrors_its_two_sets_of_eight(self):
+        # The base installation may lack the optional XI catalog. Its display
+        # layout is still shipped and can be checked without installing ships.
+        path=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','server','data','arena_visual_slots.json')
+        with open(path,'rb') as source:
+            layout=json.load(source)['4178523952/3319541552']
+        slots=[{'visualSlot':v} for v in layout]
+        if '4178523952' in CATALOG['secondaries']:
+            slots=CATALOG['secondaries']['4178523952']['3319541552']
+            self.assertEqual([g['visualSlot'] for g in slots],layout)
+        self.assertEqual(len(slots),16)
+        for angle in (-90,90):
+            visible=[g for g in slots if slot_visible(g,angle)]
+            self.assertEqual(len(visible),8)
+            self.assertTrue(all(g['visualSlot'][0]*angle>0 for g in visible))
+        self.assertFalse(any(slot_visible(g,0) or slot_visible(g,180) for g in slots))
+
+    def test_wrapped_and_excluded_model_intervals(self):
+        slot={'visualSlot':[0,0,0,140,-140,[175,-175]]}
+        self.assertTrue(slot_visible(slot,-155))
+        self.assertTrue(slot_visible(slot,155))
+        self.assertFalse(slot_visible(slot,180))
+        self.assertFalse(slot_visible(slot,0))
+
+    def test_mixed_main_battery_encodes_the_actual_barrels_per_mount(self):
+        ship,bot,air = scene(4182718416)  # King George V: 4, 2, 4.
+        d = Duel(self.w,ship,bot,air)
+        packets = d.effects.shells(0.,d.player,d.bot.position,d.guns,0,[0,1,2],100)
+        row = self.w.aliases['SHOT']['fields']
+        offset = sum(self.w.fixed_size(field['type']) for field in row[:7])
+        size = self.w.fixed_size(dict(kind='SHOT'))
+        encoded = []
+        for packet in packets:
+            payload = raw(packet)
+            encoded.extend(ord(payload[1+i*size+offset]) for i in range(ord(payload[0])))
+        self.assertEqual(encoded,[i | (barrel<<5) for i,count in enumerate((4,2,4))
+                                  for barrel in range(count)])
+
+    def test_p_toggle_and_range_clear_targets_and_resume(self):
+        d = self.battle()
+        d.handle(18,cell())
+        d.tick(.125)
+        self.assertFalse(d.effects.pending)
+        d.handle(18,cell())
+        d.tick(.25)
+        self.assertTrue(d.effects.pending)
+        count = d.shots['secondaryHE']
+        d.handle(18,cell())
+        packets = d.tick(.5)
+        self.assertIn(self.w.property('Vehicle','atbaTargets',[0]*len(d.secondaries.guns[PLAYER])),packets)
+        d.bot.position = (590.,0.,-590.)
+        d.handle(18,cell())
+        d.tick(20.)
+        self.assertEqual(d.shots['secondaryHE'],count)
+
+    def test_damage_and_native_statistics_are_separate_from_main_guns(self):
+        d = self.battle()
+        d.player.yaw=math.pi/2
+        d.effects.dispersion_rng.seed(1)
+        # Isolate accounting from whether a short random sequence grazes the bow.
+        d.secondaries.guns[PLAYER] = [dict(g,radiusFactor=0.) for g in d.secondaries.guns[PLAYER]]
+        for i in range(1,81):d.tick(i*.125)
+        self.assertGreater(d.stats['secondaryHits'],0)
+        self.assertGreater(d.stats['secondaryDamage'],0)
+        self.assertEqual(d.stats['mainHits'],0)
+        self.assertEqual(d.damage,d.stats['secondaryDamage']+d.stats['fireDamage'])
+        self.assertIsNone(d.outcome)
+        b = Battle()
+        b.state['ships'].append((MUSASHI,_unfitted(True)))
+        b.ship,b.bot = native_ship(b.state,MUSASHI),opponent(MUSASHI)
+        b.duel = d
+        r = b.finish('win')
+        mine = unpack('player',arena_afterbattle.build(b,r)[5][1])
+        self.assertEqual(mine['damage_atba_he'],r['secondaryDamage'])
+        self.assertEqual(mine['RIBBON_SECONDARY_CALIBER'],r['secondaryHits'])
+        self.assertEqual(mine['shots_atba_he'],d.shots['secondaryHE'])
+        self.assertEqual(mine['RIBBON_MAIN_CALIBER_PENETRATION'],0)

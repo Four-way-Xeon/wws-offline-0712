@@ -18,7 +18,13 @@
 
 ## 第一次运行测试
 
-在仓库根目录打开 PowerShell。以下命令相互独立，可以只运行你有环境的那一项。
+在仓库根目录打开 PowerShell。如果已安装 Python 3、Rust 和 .NET Framework，可以直接运行一条命令检查 Git 文件、弹道与散布、Windows 辅助程序编译和 Rust 测试。无需游戏客户端或 Python 2。
+
+```powershell
+python -B tools/run_checks.py
+```
+
+使用 GitHub 的源码 ZIP 时会跳过 Git 索引检查。可选的 [GitHub Actions 配置示例](docs/DEVELOPMENT.md#github-actions) 仅供参考。也可以按已有环境挑选单项测试。
 
 | 需要的环境 | 命令 | 覆盖内容 |
 | --- | --- | --- |

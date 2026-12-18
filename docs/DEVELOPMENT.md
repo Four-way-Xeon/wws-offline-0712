@@ -49,3 +49,31 @@ python2 -B -E -s -m unittest discover -s tests
 - `tools/ship_asset_builder.py` 等超战转换工具预期 `inputs/client/` 下独立准备的资源以及 `inputs/research/` 下的参数和配套工具。转换会用到 NumPy、Node.js 和匹配的 meshoptimizer 解码器。
 - 客户端核验和安装器构建从环境变量 `WWS0712_STOCK` 读取原版客户端位置。安装器工具另需 Python 3.11+、Pillow、NumPy、旧版安装基准、独立的运行时、已生成的覆盖层和完整的本地构建资源。旧版基准放在 `inputs/`，发布输出为 `dist/`。
 - 这些本地输入和输出均不应提交 Git。运行安装器测试前请检查其中的目标路径并使用专用测试目录，不要在个人安装目录内试跑。
+
+
+## GitHub Actions
+
+当前提供本地检查和配置示例。下面的示例不会自动执行，适合在自己的 Fork 中审阅后使用。需要在 Windows 上提前验证时，运行 `python -B tools/run_checks.py`。已有 Rust 依赖缓存时可加 `--offline`，任一步失败都会返回非零退出码。Python 2 的额外用例仍需单独运行。
+
+```yaml
+name: Source tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tracked files
+        run: python -B tools/check_public.py
+      - name: Synthetic gunnery tests
+        run: python -B tests/test_public_math.py
+      - name: Compile network helpers
+        run: ./tools/build_network.ps1
+      - name: Rust tests with synthetic data
+        run: cargo test --locked --manifest-path server/Cargo.toml
+```

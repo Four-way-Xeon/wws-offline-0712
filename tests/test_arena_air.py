@@ -163,7 +163,9 @@ class ArenaAirTests(unittest.TestCase):
         self.assertEqual([m['data'] for m in approach[3:5]], ['0006', '0007'])
         self.assertEqual(struct.unpack('<qi', contents(approach[6])), (key, 4))
         self.assertEqual([n[-1] for n in path_nodes(approach[7])[1]], [0, 4, 5])
-        landed = air.tick(w, 24.)
+        landing_end = air.active[7][0]
+        self.assertGreater(landing_end,16.)
+        landed = air.tick(w, landing_end)
         self.assertEqual(ids(landed), [26, 85, 134, 111, 84])
         self.assertEqual(landed[-1]['data'], '0002')
         self.assertEqual(struct.unpack_from('<qIB', contents(landed[2])), (key, 0, 0))
@@ -173,7 +175,7 @@ class ArenaAirTests(unittest.TestCase):
         self.assertEqual(ids(again), [26, 145, 84, 84, 132, 134, 144])
         self.assertEqual(contents(again[5]), contents(launch[5])[5:])
         self.assertEqual(again[6], launch[6])
-        self.assertEqual(ids(air.tick(w, 35.)), [26, 85, 125, 129, 84, 144, 129])
+        self.assertEqual(ids(air.tick(w, landing_end+11.)), [26, 85, 125, 129, 84, 144, 129])
 
     def test_queue_cancel_and_independent_deck_updates(self):
         air, w = self.air, self.w
@@ -213,14 +215,14 @@ class ArenaAirTests(unittest.TestCase):
         key, orbit = path_nodes(waiting[1])
         self.assertEqual(key, air.groups[4]['plane_id'])
         self.assertNotEqual(orbit[0][:3], orbit[1][:3])
-        handoff = air.tick(w, 49.)
+        handoff = air.tick(w, air.active[7][0])
         self.assertEqual([m['data'] for m in handoff if m['id'] == 84], ['0202', '0407'])
         landing = next(m for m in handoff if m['id'] == 144)
         owner, nodes = path_nodes(landing)
         self.assertEqual(owner, key)
         self.assertEqual(nodes[0][:3], orbit[-1][:3])
         self.assertEqual([n[-1] for n in nodes], [0, 4, 5])
-        self.assertEqual(ids(air.tick(w, 58.)), [26, 85, 134, 111, 84])
+        self.assertEqual(ids(air.tick(w, air.active[7][0])), [26, 85, 134, 111, 84])
         self.assertEqual([air.groups[i]['state'] for i in (2, 4)], [2, 2])
         self.assertFalse(air.active)
 

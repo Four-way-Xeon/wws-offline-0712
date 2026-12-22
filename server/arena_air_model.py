@@ -125,6 +125,10 @@ def torpedo_clock(limit, speed, arming):
     return ticks/7., max(0,ticks-1)/7., arming+1./7. if arming else 0.
 
 
+def landing_approach(distance, speed):
+    return max(4.,distance/float(speed))
+
+
 def air_torpedo_power(params):
     """Approximate a full unsaturated hit before the existing belt check."""
     if 'torpedoAlpha' not in params:

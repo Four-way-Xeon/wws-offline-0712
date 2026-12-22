@@ -11,7 +11,7 @@ from collections import Counter
 from arena_codec import message, select
 from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
 from arena_air_model import aa_losses, aura_strength, recover
-from arena_air_model import air_torpedo_power, bomb_power
+from arena_air_model import air_torpedo_power, bomb_power, landing_approach
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -243,7 +243,8 @@ def _launch(w, out, group, ship, yaw):
 
 def _landing(w, out, group, ship, yaw):
     key = group['plane_id']
-    approach = max(4., _distance(group['pos'], ship) / FLIGHT_RATE)
+    speed = group['params'].get('landingSpeed',0.)*SCALE or FLIGHT_RATE
+    approach = landing_approach(_distance(group['pos'],ship),speed)
     nodes = [_node(group['pos'], yaw),
              _node(_ahead(ship, yaw, -10., 2.), yaw, approach, LAND_START),
              _node(ship, yaw, 2., LAND_END)]
@@ -1524,7 +1525,7 @@ class AirWing(object):
             holding = group['state'] == IN_LAND_QUEUE
             radius = 19. if holding else group['radius']
             angle = group['yaw']
-            yaw = (angle + dt * group['spin'] * .09 / radius) % (2 * math.pi)
+            yaw = (angle + dt * group['spin'] * SCALE / radius) % (2 * math.pi)
             x, y, z = group['pos']
             height = APPROACH_HEIGHT if holding else min(group['height'], y + dt * 3.)
             end = (x + radius * (math.cos(angle) - math.cos(yaw)), height,

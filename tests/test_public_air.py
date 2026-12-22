@@ -46,6 +46,10 @@ class AirPatternTests(unittest.TestCase):
         self.assertEqual(air.torpedo_clock(10., 4., 1.3), (17./7, 16./7, 1.3+1./7))
         self.assertEqual(air.torpedo_clock(1., 30., 0.), (0., 0., 0.))
 
+    def test_landing_speed_and_minimum(self):
+        self.assertAlmostEqual(air.landing_approach(50.,7.),50./7.)
+        self.assertEqual(air.landing_approach(10.,7.),4.)
+
     def test_airborne_power_uses_projectile_and_preserves_old_catalog_fallback(self):
         self.assertEqual(air.air_torpedo_power(dict(damage=900)),900)
         self.assertEqual(air.air_torpedo_power(dict(damage=900,torpedoAlpha=2400,torpedoSplash=500)),825)

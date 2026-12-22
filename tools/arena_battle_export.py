@@ -125,6 +125,7 @@ def export(params):
                 service=obj.get('prepareTime',1.), penalty=obj.get('deathPenalty',1.),
                 exitPenalty=obj.get('outOfAttackPlanePenalty',0),
                 move=obj.get('speedMove',150.), loaded=obj.get('speedMoveWithBomb',140.),
+                landingSpeed=obj.get('speedLanding',0.),
                 attack=obj.get('speedAttack',140.), escort=obj.get('speedEscort',145.),
                 entry=variants('StartPointDistance',40.), height=variants('AttackPointHeight',10.),
                 releaseTime=variants('DropPointTime',.7), interval=variants('Delay',.01),

@@ -14,7 +14,7 @@ from test_arena_duel import HAKURYU, MIDWAY, cell, raw
 from test_arena_orders import order, FixedDrop
 from arena_air import (ASSIGN_ORDER, CHANGE_GOAL, CANCEL_ALL, ATTACK_SHIP, ATTACK_GROUND,
                        ESCORT_PLANE, FRIEND_PLANE, POINT, LAND, LAUNCH, LAUNCHING,
-                       PREPARING, READY)
+                       FLY, IN_LAND_QUEUE, LANDING, PREPARING, READY)
 from arena_afterbattle import FIELDS
 from arena_consumables import CONTROL
 from arena_effects import BOT, PLAYER, BOMB
@@ -679,6 +679,9 @@ class Session(unittest.TestCase):
 
     def test_service_can_queue_launch_cancel_and_rearm_for_next_attack(self):
         d = self.play()
+        # Random main battery fires can delay recovery past this fixture's
+        # deadline. The deck closure and release are tested separately.
+        d.next_bot = float('inf')
         d.air.enemy_aa = ()
         d.air.patrol_at = 999.
         group = d.air.groups[7]
@@ -706,6 +709,30 @@ class Session(unittest.TestCase):
         self.advance(45.,lambda:d.shots['bomb']>4)
         self.assertEqual(d.shots['bomb'],8)
         self.assertEqual([ord(buf[0]) for t,m,buf in self.log if m==133],[7,7])
+
+    def test_burning_deck_holds_a_return_until_damage_control(self):
+        d = self.play()
+        d.next_bot = float('inf')
+        d.air.enemy_aa = ()
+        d.air.patrol_at = 999.
+        group = d.air.groups[7]
+        self.assertTrue(self.send(ASSIGN_ORDER,order(7,LAUNCH)))
+        self.advance(45.,lambda:group['state']==FLY)
+        self.assertEqual(group['state'],FLY)
+        for _ in range(4):
+            d.score(False,150)
+        self.assertTrue(d.air.deck_closed)
+        self.assertTrue(self.send(ASSIGN_ORDER,order(7,LAND)))
+        self.advance(14.,lambda:group['state']==IN_LAND_QUEUE)
+        self.assertEqual(group['state'],IN_LAND_QUEUE)
+        self.assertNotIn(LANDING,d.air.active)
+        self.assertTrue(self.send(21,cell('b',CONTROL)))
+        self.advance(1.,lambda:group['state']==LANDING)
+        self.assertFalse(d.air.deck_closed)
+        self.assertEqual(group['state'],LANDING)
+        self.advance(20.,lambda:group['state']==READY)
+        self.assertEqual(group['state'],READY)
+        self.assertEqual(d.air.sorties,1)
 
     def test_drop_loses_one_or_all_aircraft_before_release(self):
         d = self.play()

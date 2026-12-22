@@ -29,6 +29,60 @@ class SurfaceEffects(unittest.TestCase):
         self.events = Effects(wire)
         self.events.terrain = for_map('spaces/34_OC_islands')
 
+    def test_airborne_ground_drops_consume_ids_but_never_publish_dry_trails(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return start if start[0]==1. else None
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        points = [(float(i),-.14,0.) for i in range(3)]
+        messages = self.events.trails(0.,PLAYER,points[0],0.,1,4.,1.,3,50,0.,'air',80.,points)
+        self.assertEqual(self.events.shots['airTorpedo'],3)
+        self.assertEqual([e['shot'] for e in self.events.pending],[1,3])
+        self.assertEqual([e['point'] for e in self.events.pending],points[::2])
+        self.assertEqual(len(messages),1)
+        self.assertEqual(ord(messages[0]['data'].decode('hex')[1]),2)
+        self.assertEqual(self.events.trails(0.,PLAYER,points[1],0.,1,4.,1.,1,50,0.,'air',80.,points[1:2]),[])
+        self.assertEqual(self.events.serial,4)
+        self.assertEqual(len(self.events.pending),2)
+        self.events.resolve_many(30.,[])
+        self.assertEqual([s['shotID'] for s in self.stops],[1,3])
+
+    def test_airborne_coast_notification_does_not_extend_travel(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return (start[0],start[1],4.2)
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        self.events.trails(2.,PLAYER,(0.,0.,0.),0.,1,4.,.5,1,50,0.,'air',80.,[(0.,-.14,0.)])
+        event = self.events.pending[0]
+        self.assertAlmostEqual(event['travel_until'],3.05)
+        self.assertAlmostEqual(event['at'],2.+9./7.)
+        self.assertEqual(self.events.resolve_many(3.12,[]),([],{}))
+        self.assertAlmostEqual(event['checked'],3.05)
+        self.assertFalse(self.events.resolve_many(3.30,[])[1])
+        self.assertEqual([(s['pos'],s['hitType']) for s in self.stops],[((0.,-.14,4.2),8)])
+        self.assertFalse(self.events.pending)
+
+    def test_airborne_coast_does_not_change_surface_torpedoes_or_reveal_stopped_tracks(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return (start[0],start[1],4.2)
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        self.events.torpedo_visible = lambda *args: False
+        self.events.trails(2.,PLAYER,(0.,0.,0.),0.,1,4.,.5,1,50,0.,'air',80.,[(0.,-.14,0.)])
+        self.events.torpedo_visible = lambda *args: True
+        self.assertEqual(self.events.resolve_many(3.12,[]),([],{}))
+        self.assertEqual(self.events.resolve_many(4.,[]),([],{}))
+        self.events.trails(4.,PLAYER,(0.,0.,0.),0.,1,4.,.5,1,50,0.,'ship',6.,[(0.,-.14,0.)])
+        self.assertAlmostEqual(self.events.pending[0]['travel_until'],5.5)
+        self.events.resolve_many(6.,[])
+        self.assertEqual([s['hitType'] for s in self.stops],[4])
+
     def test_open_water_shortcuts_match_original_samples_and_clipping(self):
         import random
         import copy

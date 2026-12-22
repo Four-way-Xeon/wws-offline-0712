@@ -112,7 +112,12 @@ class Session(unittest.TestCase):
         self.assertEqual(self.tick(9.)['wireMessages'],a.battle_clock(1))
         self.assertEqual(a.duel.clock,0.)
         start = self.tick(1.)
-        self.assertEqual(start['wireMessages'],a.battle_clock(port_arena.DURATION,port_arena.BATTLE_STARTED))
+        clock = a.battle_clock(port_arena.DURATION,port_arena.BATTLE_STARTED)
+        self.assertEqual(start['wireMessages'][:len(clock)],clock)
+        self.assertEqual(len(start['wireMessages'])-len(clock),len(a.air.groups))
+        self.assertTrue(all(g['state']==PREPARING for g in a.air.groups))
+        a.air.pattern_rng.seed(712)
+        a.air.combat_rng.seed(712)
         self.assertEqual(a.phase,'running')
         a.duel.secondaries.guns = {PLAYER:[],BOT:[]}
         self.assertEqual(a.battle_started,self.clock.now)
@@ -571,7 +576,7 @@ class Session(unittest.TestCase):
         d.air.patrol_at = 999.
         key = d.air.groups[6]['plane_id']
         self.assertTrue(self.send(ASSIGN_ORDER,order(6,ATTACK_SHIP)))
-        self.advance(35.,lambda:d.air.groups[6]['spent'])
+        self.advance(35.+d.air.groups[6]['ready_at'],lambda:d.air.groups[6]['spent'])
         self.assertEqual(d.shots['bomb'],0)
         self.assertEqual(d.damage,0)
         self.assertFalse(d.air.groups[6]['loaded'])
@@ -608,7 +613,7 @@ class Session(unittest.TestCase):
         group = d.air.groups[7]
         x,y,z = d.bot.position
         self.send(ASSIGN_ORDER,order(7,ATTACK_GROUND,POINT,0,x,z,0))
-        self.advance(30.,lambda:d.shots['bomb'] and not any(e['kind']==BOMB for e in d.effects.pending))
+        self.advance(30.+group['ready_at'],lambda:d.shots['bomb'] and not any(e['kind']==BOMB for e in d.effects.pending))
         # The displayed four points have lateral offsets .632, .807, .124
         # and 1.018 from a hull with a maximum half-width of .767.
         self.assertEqual((d.stats['bombHits'],d.shots['bomb']),(2,4))
@@ -640,7 +645,7 @@ class Session(unittest.TestCase):
         update = self.send(CHANGE_GOAL,order(6,ATTACK_SHIP,angle=64,edit=uid))
         marker = next(raw(m) for m in update['wireMessages'] if m['id']==146)
         self.assertEqual(struct.unpack('<BBBBq3fbB',marker),(6,uid,1,36,BOT,-30.,0.,-15.,1,64))
-        self.advance(35.,lambda:group['lock'])
+        self.advance(35.+group['ready_at'],lambda:group['lock'])
         self.assertTrue(group['lock'])
         locked = self.send(CHANGE_GOAL,order(6,ATTACK_SHIP,angle=128,edit=uid))
         self.assertEqual([raw(m) for m in locked['wireMessages'] if m['id']==146],[marker])
@@ -660,7 +665,7 @@ class Session(unittest.TestCase):
         d.air.patrol_at = 999.
         group = d.air.groups[7]
         self.send(ASSIGN_ORDER,order(7,ATTACK_SHIP))
-        self.advance(65.,lambda:group['state']==PREPARING)
+        self.advance(65.+group['ready_at'],lambda:group['spent'] and group['state']==PREPARING)
         self.assertEqual(group['state'],PREPARING)
         deadline = group['ready_at']
         prequeue = self.send(ASSIGN_ORDER,order(7,LAUNCH))
@@ -690,7 +695,7 @@ class Session(unittest.TestCase):
         for index in (6,7):
             self.send(ASSIGN_ORDER,order(index,ATTACK_SHIP))
             group = d.air.groups[index]
-            self.advance(35.,lambda:group['spent'])
+            self.advance(35.+max(0.,group['ready_at']-d.clock),lambda:group['spent'])
             self.assertEqual(group['strike']['phase'],'dropping')
             for _ in range(1 if index==6 else group['count']):
                 d.air._air_loss(self.arena.w,[],group,BOT)

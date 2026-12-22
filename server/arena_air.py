@@ -913,6 +913,25 @@ class AirWing(object):
         self._stop_fight(w,out,group)
         group['route'].append(self._order(w,out,group,LAND,None))
 
+    def opening_service(self,w):
+        """Start all preparation timers together at battle start, before orders."""
+        out = []
+        for group in self.groups:
+            if group['state']==READY and group['count']:
+                group['ready_at'] = self.clock+self._service_time(group)
+                self._state(w,out,group,PREPARING)
+        return out
+
+    def _service_time(self,group,destroyed=False):
+        seconds = group['params']['service'] * group['count'] * self.prep_factor
+        if self.command and 23 in self.skills:
+            seconds *= reload_bonus(self.skills,self.command.hp,self.command.full)
+        if self.burning and 29 in self.skills:
+            seconds *= self.skills[29]['burnTimePenalty']
+        if destroyed:
+            seconds *= group['params']['penalty']
+        return seconds
+
     def _service(self, w, out, group, destroyed=False):
         """Rebuild from the matching species reserve once, also for partial groups."""
         group.pop('aa_credit',None)
@@ -931,14 +950,7 @@ class AirWing(object):
         if not group['count']:
             self._state(w,out,group,DISBANDED)
         elif fill or group['spent'] or group['count'] < group['maximum']:
-            seconds = group['params']['service'] * group['count'] * self.prep_factor
-            if self.command and 23 in self.skills:
-                seconds *= reload_bonus(self.skills,self.command.hp,self.command.full)
-            if self.burning and 29 in self.skills:
-                seconds *= self.skills[29]['burnTimePenalty']
-            if destroyed:
-                seconds *= group['params']['penalty']
-            group['ready_at'] = self.clock + seconds
+            group['ready_at'] = self.clock + self._service_time(group,destroyed)
             self._state(w,out,group,PREPARING)
         else:
             self._state(w,out,group,READY)
@@ -1582,7 +1594,9 @@ class AirWing(object):
                 self._pop(w, out, group, SUCCEEDED)
                 if stage == LAUNCHING:
                     group['sample'] = when
-                    group['fuel_until'] = when + group['params']['fuel']
+                    # The nominal fuel field is not a compulsory recall in RTS
+                    # carrier replays. A scenario can still set an explicit deadline.
+                    group['fuel_until'] = float('inf')
                     key = group['plane_id']
                     out.append(w.method('Avatar', 'receive_squadronFormation', [key, FORM_MOVE]))
                     out.append(w.method('Avatar', 'receive_updateMinimapSquadronPosition', [key, group['pos']]))

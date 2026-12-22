@@ -400,6 +400,30 @@ class NativeOrders(unittest.TestCase):
         self.assertEqual(a.lost,6)
         self.assertEqual(a.sorties,2)
 
+    def test_opening_service_defers_launch_and_does_not_spend_reserves(self):
+        a = self.a
+        before = dict(a.pool)
+        out = a.opening_service(self.w)
+        self.assertEqual(len(out),len(a.groups))
+        g = a.groups[2]
+        self.assertEqual(g['state'],PREPARING)
+        self.assertAlmostEqual(g['ready_at'],g['count']*g['params']['service']*a.prep_factor)
+        self.assertTrue(self.post(2,LAUNCH))
+        a.tick(self.w,g['ready_at']-.01)
+        self.assertEqual(g['state'],PREPARING)
+        a.tick(self.w,g['ready_at'])
+        self.assertEqual(g['state'],LAUNCHING)
+        self.assertEqual(a.pool,before)
+
+    def test_unspent_flight_keeps_manual_control_past_nominal_fuel(self):
+        self.a.patrol_at = self.d.next_bot = 999.
+        self.post(2,LAUNCH)
+        self.advance(15.)
+        g = self.a.groups[2]
+        self.a.tick(self.w,self.a.clock+g['params']['fuel']+1.)
+        self.assertFalse(g['fuel_warning'])
+        self.assertTrue(self.post(2,MOVE_TO,POINT,0,50.,110.))
+
     def test_fuel_return_can_not_be_overridden(self):
         self.post(0,MOVE_TO,POINT,0,350.,280.)
         self.advance(12.)

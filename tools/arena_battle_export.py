@@ -122,6 +122,7 @@ def export(params):
                 speed=item.get('speed', 0.), arming=item.get('armingTime', 0.),
                 range=item.get('maxDist', 0.), fuel=obj.get('fuelTime',180.),
                 service=obj.get('prepareTime',1.), penalty=obj.get('deathPenalty',1.),
+                exitPenalty=obj.get('outOfAttackPlanePenalty',0),
                 move=obj.get('speedMove',150.), loaded=obj.get('speedMoveWithBomb',140.),
                 attack=obj.get('speedAttack',140.), escort=obj.get('speedEscort',145.),
                 entry=variants('StartPointDistance',40.), height=variants('AttackPointHeight',10.),

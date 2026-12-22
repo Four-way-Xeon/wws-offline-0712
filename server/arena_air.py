@@ -40,7 +40,7 @@ FORM_LAUNCH, FORM_MOVE, FORM_LAND = 2, 3, 4
 FORM_APPROACH, FORM_FIGHT, FORM_DROP, FORM_MANUAL = 1, 8, 9, 10
 FORM_EXIT, FORM_MANUAL_EXIT, FORM_STRAFE, FORM_STRAFE_ENTRY = 13, 14, 16, 17
 START_ATTACK, LOCK_ATTACK, END_ATTACK, LANDING_NOTICE = 4, 5, 6, 7
-BY_SHIP, BY_FIGHTER = 1, 6
+BY_SHIP, BY_FIGHTER, BY_EXIT_FIGHT = 1, 6, 8
 FULL_ANIMATION = 1
 
 
@@ -759,6 +759,12 @@ class AirWing(object):
             return []
         if append and (len(route) >= MAX_ORDERS or route and route[-1]['id'] == LAND):
             return []
+        # Capture the opposing squadron before clearing the intercept.
+        # A queued order has not broken contact. Old catalogs lack this field.
+        exit_target = None
+        if (command == EXIT_FIGHT and state == FLY and not append and group['count'] > 1
+                and group['params'].get('exitPenalty',0)):
+            exit_target = self._air_target(group,group['intercept'])
         out = [message(26, fixed=True)]
         if not append:
             self._clear_route(w, out, group)
@@ -771,6 +777,8 @@ class AirWing(object):
             group['order'] = self._order(w,out,group,LAUNCH,None)['uniqueID']
         if command != LAUNCH:
             route.append(self._order(w, out, group, command, goal))
+            if exit_target and exit_target.get('kind','Fighter') == 'Fighter':
+                self._air_loss(w,out,group,exit_target['plane_id'],BY_EXIT_FIGHT)
             if state == FLY and len(route) == 1:
                 group['sample'] = self.clock
         return out
@@ -928,12 +936,13 @@ class AirWing(object):
         else:
             self._state(w,out,group,READY)
 
-    def _air_loss(self,w,out,group,attacker):
-        if self.fleet_air:
-            by_ship = attacker in self.fleet_air.duel.fleet.ships
-        else:
-            by_ship = attacker == self.enemy_id or self.ship_contacts and attacker in self.ship_contacts()
-        reason = BY_SHIP if by_ship else BY_FIGHTER
+    def _air_loss(self,w,out,group,attacker,reason=None):
+        if reason is None:
+            if self.fleet_air:
+                by_ship = attacker in self.fleet_air.duel.fleet.ships
+            else:
+                by_ship = attacker == self.enemy_id or self.ship_contacts and attacker in self.ship_contacts()
+            reason = BY_SHIP if by_ship else BY_FIGHTER
         if group['count']==1:
             self._end_action(w,out,group)
             if self.threat is group:

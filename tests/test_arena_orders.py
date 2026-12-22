@@ -299,8 +299,16 @@ class NativeOrders(unittest.TestCase):
         self.post(0,ATTACK_PLANE,ENEMY_PLANE,a.patrol['plane_id'])
         self.advance(32.,lambda:fighter['intercept'])
         self.assertTrue(fighter['intercept'])
+        opponent = fighter['intercept']
+        before = fighter['count']
+        self.assertGreater(before,1)
+        self.assertEqual(fighter['params']['exitPenalty'],1)
         self.assertTrue(self.post(0,EXIT_FIGHT,POINT,0,80.,140.))
         self.assertIsNone(fighter['intercept'])
+        self.assertEqual(fighter['count'],before-1)
+        self.assertEqual(a.plane_loss_attackers[opponent,'Fighter',8],1)
+        self.assertFalse(self.post(0,EXIT_FIGHT,POINT,0,80.,140.))
+        self.assertEqual(fighter['count'],before-1)
         fighter['ammo'] = .01
         x,y,z = fighter['pos']
         self.assertTrue(self.post(0,ATTACK_GROUND,POINT,0,x,z))
@@ -308,6 +316,19 @@ class NativeOrders(unittest.TestCase):
         self.assertEqual(fighter['ammo'],0.)
         self.assertEqual(fighter['route'][0]['id'],LAND)
         self.assertEqual(self.d.damage,0)
+
+    def test_zero_exit_penalty_keeps_the_whole_group(self):
+        self.advance(18.)
+        a = self.a
+        fighter = a.groups[0]
+        self.post(0,ATTACK_PLANE,ENEMY_PLANE,a.patrol['plane_id'])
+        self.advance(32.,lambda:fighter['intercept'])
+        self.assertTrue(fighter['intercept'])
+        fighter['params']['exitPenalty'] = 0
+        before = fighter['count']
+        self.assertTrue(self.post(0,EXIT_FIGHT,POINT,0,80.,140.))
+        self.assertIsNone(fighter['intercept'])
+        self.assertEqual(fighter['count'],before)
 
     def test_escort_follows_current_position_and_prevents_circular_orders(self):
         a = self.a

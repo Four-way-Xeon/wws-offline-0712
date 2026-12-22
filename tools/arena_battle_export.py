@@ -163,6 +163,12 @@ def export(params):
                              aimDistance=obj['torpedoAimDist'], depth=item['depth'],
                              defenseSpeed=obj.get('speedDefense',obj['speedAttack']),
                              formation=obj['formationAttack'][0][0])
+                if item.get('ignoreClasses'):
+                    plane['ignoreClasses'] = list(item['ignoreClasses'])
+                # PGPT704 retains its physical depth. Both preparation and
+                # trail records in 1219756 use the standard aircraft depth.
+                if item.get('isDeepWater') and item.get('index')=='PGPT704':
+                    plane['trailDepth'] = .14
         if info.get('type') != 'Ship':
             continue
         active = {}

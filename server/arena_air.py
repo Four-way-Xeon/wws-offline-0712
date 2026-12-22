@@ -211,10 +211,11 @@ def _torpedo_pattern(release,yaw,params,manual,count,disrupted=False,rng=random,
     speed = params.get('defenseSpeed',params['attack']) if under_attack else params['attack']
     step = params['interval'][manual]*speed*SCALE
     width = params['disruptedSpread' if disrupted else 'spread'][manual]
+    depth = params.get('trailDepth',params['depth'])
     for rank,i in enumerate(sorted(range(count),key=lambda i:slots[i][1],reverse=True)):
         forward,across = slots[i]
         offset = lane_offset(rng,rank,count,width)
-        start = shift(release,yaw,forward-FORMATION_ORIGIN,across,-params['depth'])
+        start = shift(release,yaw,forward-FORMATION_ORIGIN,across,-depth)
         aims[i] = shift(release,yaw,params['aimDistance'],offset)
         positions[i] = shift(start,direction(start,aims[i]),step*i,0.,start[1])
     return positions,aims
@@ -1427,7 +1428,7 @@ class AirWing(object):
         elif self.effects:
             out += self.effects.trails(self.clock,self.owner,release,yaw,params['item'],
                    params['speed']*SCALE,params['arming'],count,air_torpedo_power(params),0.,'air',
-                   params['range'],points,s['aims'][:count])
+                   params['range'],points,s['aims'][:count],air_params=params)
         out += [w.method('Avatar','receive_bombDropped',[key]),
                 w.method('Avatar','receive_squadronNotify',[index,END_ATTACK])]
         print('ocean release',round(self.clock,2),index,group['kind'],count,'manual' if manual else 'auto')

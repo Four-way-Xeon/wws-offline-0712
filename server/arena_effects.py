@@ -186,6 +186,9 @@ def _passage(event, now, other, armor, pose):
             x,y,z = at(t)
             dx = x-previous[0]-(other.position[0]-previous[0])*f
             dz = z-previous[2]-(other.position[2]-previous[2])*f
+            # Deep aircraft weapons retain their nominal hull intersection
+            # depth even when the recorded client trail is shallower.
+            y = event.get('hull_y',y)
             return dx*c-dz*s,y-previous[1]-(other.position[1]-previous[1])*f,dx*s+dz*c
         # Subdivide unusually long turns, including wraparound at +/- pi.
         steps = max(1,int(math.ceil(abs(turn)/.05)))
@@ -413,12 +416,18 @@ class Effects(object):
             previous=sample
         return None
 
-    def trails(self, now, owner, start, yaw, item, speed, arming, count, power, span, source, limit, origins=None,aims=None):
+    def trails(self, now, owner, start, yaw, item, speed, arming, count, power, span, source, limit,
+               origins=None,aims=None,air_params=None):
         report,travel = limit/speed,limit/speed
         coast = None
+        rules = {}
         if source=='air':
             report,travel,arming = torpedo_clock(limit,speed,arming)
             coast = getattr(self.terrain,'air_coast',None)
+            if air_params and air_params.get('ignoreClasses'):
+                rules['ignore_classes'] = tuple(air_params['ignoreClasses'])
+            if air_params and 'trailDepth' in air_params:
+                rules['hull_y'] = -air_params['depth']
         self.volley += 1
         if owner==PLAYER:
             self.shots['airTorpedo' if source=='air' else 'ship'] += count
@@ -459,7 +468,7 @@ class Effects(object):
             key = self._add(owner, TORPEDO, power, 0., pos, now + stop_at,
                             source, True, vector=vector, born=now, armed=now + arming,
                             item=item,trail=trail,published=published,shore=shore,travel_until=now+seconds,
-                            air_coast=precise and shore is not None)
+                            air_coast=precise and shore is not None,**rules)
             trail['shotID'] = key
             if published:
                 trails.append(trail)
@@ -543,6 +552,9 @@ class Effects(object):
     def _contact(self,event,now,other,segment=None):
         point,result,power = event['point'],None,event['power']
         kind = event['kind']
+        if ('ignore_classes' in event and
+                getattr(getattr(other,'collider',None),'species',None) in event['ignore_classes']):
+            return None
         if kind in (MAIN,SECONDARY):
             contact = self._shell_contact(event,now,other,segment)
             if contact is None:

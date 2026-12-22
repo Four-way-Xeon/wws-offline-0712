@@ -23,6 +23,22 @@ def order(index,command,kind=ENEMY_SHIP,key=2001,x=-30.,z=-15.,angle=255,append=
     return prefix+goal+('' if edit is not None else chr(int(append)))
 
 
+class FixedDrop(object):
+    """Script the draw inputs for hull collision tests only.
+
+    The first draw rounds the inner quota. Each pair is an angle (turns)
+    and squared radius, in inside-first order. No shuffle for these fixtures.
+    """
+    def __init__(self,quota,draws):
+        self.values = iter([quota]+[v for pair in draws for v in pair])
+
+    def random(self):
+        return next(self.values)
+
+    def shuffle(self,points):
+        pass
+
+
 class NativeOrders(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -275,6 +291,7 @@ class NativeOrders(unittest.TestCase):
         self.post(2,ATTACK_SHIP)
         g = self.a.groups[2]
         packets = self.advance(18.)
+        # Make the first fighter contact lethal even for a very brief crossing.
         g['fight_remaining'] = .001
         packets += self.advance(28.)
         notices = [(m['id'],raw(m)) for m in packets if m['id'] in (122,123,120)]
@@ -635,7 +652,9 @@ class NativeOrders(unittest.TestCase):
         row = _unfitted(True)
         row = row[:2]+(struct.pack('<I',3337498608),row[3])
         self.a = AirWing(MIDWAY,row)
-        self.a.pattern_rng.seed(712)
+        # Four inner and two outer impacts over the casemate.
+        self.a.pattern_rng = FixedDrop(.8,[(0.,.25),(.5,.25),(.25,.16),(.75,.16),
+                                            (.25,.42),(.75,.42)])
         self.d = d = Duel(self.w,scene(MIDWAY)[0],scene(MUSASHI)[0],self.a)
         self.a.enemy_aa = ()
         self.a.initial(self.w)

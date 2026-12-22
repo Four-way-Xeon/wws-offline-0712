@@ -10,6 +10,19 @@ import arena_air_model as air
 
 
 class AirPatternTests(unittest.TestCase):
+    def test_release_window_uses_relative_motion_and_preserves_manual_torpedo_time(self):
+        # The target vector precedes confirmation by the falling delay.
+        marker,end = air.release_window(True,True,25.,14.,0.,12.,.3,.7)
+        self.assertAlmostEqual(marker,.4)
+        self.assertAlmostEqual(end,.7)
+        self.assertGreater(air.release_window(True,False,17.,14.,-1.,10.,.3,.7)[0],1.)
+        self.assertLess(air.release_window(True,False,17.,14.,1.,10.,.3,.7)[0],1.)
+        for manual,gap,speed,along,early in ((True,13.,14.,0.,True),(True,15.,14.,0.,False),
+                (False,15.,14.,-1.,True),(False,15.,14.,1.,False)):
+            marker,end = air.release_window(False,manual,gap,speed,along,.3,1.5,1.3)
+            self.assertEqual(marker>1.,early)
+            self.assertAlmostEqual(end-marker,1.5)
+
     def test_random_aim_inside_each_assigned_lane(self):
         rng = random.Random(712)
         for width in (8., 23., 87.):

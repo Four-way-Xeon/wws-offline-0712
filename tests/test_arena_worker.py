@@ -420,18 +420,24 @@ class WorkerTest(unittest.TestCase):
         tid = 4286988208
         self.submit(148,struct.pack('<BBq',18,2,tid),3)
         self.begin(HAKURYU)
-        # Keep some standoff while the opening groups are servicing.
-        self.submit(34,cell('f',-.25),reply=False)
+        # Close at half speed so returning strikes spend less time in transit.
+        self.submit(34,cell('f',.5),reply=False)
         self.attack(3)
         self.attack(0,ESCORT_PLANE)
         for i in (4,5,6,7):
             self.attack(i)
+        def confirmed(messages):
+            for m in messages:
+                if m['id']==113:
+                    plane = struct.unpack_from('<q',raw(m))[0]
+                    if plane&0xffffffff==PLAYER:
+                        yield (plane>>32)-1
         released = []
         departed,available = [],set()
         for step in xrange(1600):
             # Use the client's actual deck feedback. A plane still in the
             # landing queue cannot accept a new strike at a fixed deadline.
-            if step>=440 and step%8==0:
+            if step%8==0:
                 for index in sorted(available):
                     self.attack(index)
                 available.clear()
@@ -446,7 +452,7 @@ class WorkerTest(unittest.TestCase):
                         departed.append(index)
                     if index>=3 and state in (PREPARING,READY):
                         available.add(index)
-            released.extend(ord(raw(m)[0]) for m in messages if m['id']==133)
+            released.extend(confirmed(messages))
             if any(m['id']==82 and len(raw(m))==2 for m in messages):
                 break
         else:
@@ -506,7 +512,7 @@ class WorkerTest(unittest.TestCase):
         ribbon_ids = set(r[0] for r in BOMB_ARMOR_RIBBONS.values())
         for step in xrange(400):
             messages = self.tick()['wireMessages']
-            manual.extend(ord(raw(m)[0]) for m in messages if m['id']==133)
+            manual.extend(confirmed(messages))
             bomb_ribbons.extend(ord(raw(m)) for m in messages
                                 if m['id']==79 and ord(raw(m)) in ribbon_ids)
             if len(manual)==2:

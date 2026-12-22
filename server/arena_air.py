@@ -11,7 +11,7 @@ from collections import Counter
 from arena_codec import message, select
 from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
 from arena_air_model import aa_losses, aura_strength, recover
-from arena_air_model import air_torpedo_power, bomb_power, landing_approach
+from arena_air_model import air_torpedo_power, bomb_power, landing_approach, release_window
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -43,7 +43,7 @@ GENERATED, RESET, LAUNCH_START, LAUNCH_END, LAND_START, LAND_END = range(6)
 FORM_LAUNCH, FORM_MOVE, FORM_LAND = 2, 3, 4
 FORM_APPROACH, FORM_FIGHT, FORM_DROP, FORM_MANUAL = 1, 8, 9, 10
 FORM_EXIT, FORM_MANUAL_EXIT, FORM_STRAFE, FORM_STRAFE_ENTRY = 13, 14, 16, 17
-START_ATTACK, LOCK_ATTACK, END_ATTACK, LANDING_NOTICE = 4, 5, 6, 7
+START_ATTACK, LOCK_ATTACK, END_ATTACK, RETURN_NOTICE = 4, 5, 6, 7
 BY_SHIP, BY_FIGHTER, BY_EXIT_FIGHT = 1, 6, 8
 FULL_ANIMATION = 1
 
@@ -248,9 +248,6 @@ def _landing(w, out, group, ship, yaw):
     nodes = [_node(group['pos'], yaw),
              _node(_ahead(ship, yaw, -10., 2.), yaw, approach, LAND_START),
              _node(ship, yaw, 2., LAND_END)]
-    # LAND is still the head order. Surface consumables have no order stack.
-    if 'order' in group:
-        out.append(w.method('Avatar', 'receive_squadronNotify', [group['index'],LANDING_NOTICE]))
     out.append(w.method('Avatar', 'receive_squadronFormation', [key, FORM_LAND]))
     out.append(w.method('Avatar', 'receive_updateSquadron', [key, 0., nodes]))
     out.append(w.method('Avatar', 'receive_landSquadron', [key]))
@@ -429,6 +426,7 @@ class AirWing(object):
             icon, prep, spacing, meeting, height, radius, spin = icons[kind]
             # m923f4c55 37 and 34/1: owner/index and UI launch duration.
             params = dict(FLIGHT_DATA['planes'][str(icon)])
+            params['baseAttack'] = params['attack']
             params['tier'],params['passive'] = SKILL_DATA['planes'].get(str(icon),(0,0.))
             for speed_key in ('move','loaded','attack','escort'):
                 params[speed_key] *= f['airplanesSpeed']
@@ -798,6 +796,8 @@ class AirWing(object):
             group['order'] = self._order(w,out,group,LAUNCH,None)['uniqueID']
         if command != LAUNCH:
             route.append(self._order(w, out, group, command, goal))
+            if command==LAND and len(route)==1:
+                self._return_notice(w,out,group)
             if exit_target and exit_target.get('kind','Fighter') == 'Fighter':
                 self._air_loss(w,out,group,exit_target['plane_id'],BY_EXIT_FIGHT)
             if state == FLY and len(route) == 1:
@@ -918,8 +918,7 @@ class AirWing(object):
         group.pop('side',None)
         group.pop('bearing',None)
         if group.pop('approaching',False):
-            out += [w.method('Avatar','receive_squadronNotify',[group['index'],END_ATTACK]),
-                    w.method('Avatar','receive_squadronFormation',[group['plane_id'],FORM_MOVE])]
+            out.append(w.method('Avatar','receive_squadronFormation',[group['plane_id'],FORM_MOVE]))
         group['lock'] = None
 
     def _finish_order(self, w, out, group, status=SUCCEEDED):
@@ -931,6 +930,14 @@ class AirWing(object):
         self._clear_route(w,out,group)
         self._stop_fight(w,out,group)
         group['route'].append(self._order(w,out,group,LAND,None))
+        self._return_notice(w,out,group)
+
+    @staticmethod
+    def _return_notice(w,out,group):
+        order = group['route'][0]
+        if not order.get('notified'):
+            order['notified'] = True
+            out.append(w.method('Avatar','receive_squadronNotify',[group['index'],RETURN_NOTICE]))
 
     def opening_service(self,w):
         """Start all preparation timers together at battle start, before orders."""
@@ -1297,6 +1304,17 @@ class AirWing(object):
             self._recall(w,out,group)
         return True
 
+    @staticmethod
+    def _release_window(group,manual,yaw,velocity,eta):
+        params = group['params']
+        offset = (params.get('aimedDrop') if manual else None) or params['drop']
+        approach = max(0.,params['entry'][manual]-offset)
+        along = velocity[0]*math.sin(yaw)+velocity[1]*math.cos(yaw)
+        fall = (params.get('manual') if manual else None) or params['delay']
+        return release_window(group['kind']=='Bomber',manual,approach,
+                              params.get('baseAttack',params['attack'])*SCALE,along,eta,
+                              fall,params['releaseTime'][manual])
+
     def _lead(self,group,goal):
         # A user angle points from the goal back towards the approach.
         # A value of 255 requests the native automatic direction.
@@ -1332,9 +1350,12 @@ class AirWing(object):
         if not manual:
             vx,vz = ship['velocity']
             travel = max(0.,params['entry'][0]-offset)/(params['attack']*SCALE)
-            lead = delay+travel
-            if not torpedo:
-                lead += params['releaseTime'][0]+params['interval'][0]*((group['count']-1)//2)
+            marker,window = self._release_window(group,False,yaw,(vx,vz),delay)
+            if torpedo:
+                lead = delay+(window if marker>1. else max(travel,window))
+            else:
+                lead = (0. if marker>1. else travel)+window+1./7.
+                lead += params['interval'][0]*((group['count']-1)//2)
             target = self._inside_map((target[0]+vx*lead,0.,target[2]+vz*lead))
         return shift(target,yaw,-offset),target,yaw,delay
 
@@ -1344,12 +1365,7 @@ class AirWing(object):
         return bool(self.fleet_air and self.fleet_air.disrupts(group))
 
     def _prime(self,w,out,group):
-        """Leave an animation window between targeting and physical release.
-
-        The 1219756 BombingPlaneAction only starts on an update with
-        hasBomb=False AND bombingPoints nonempty. Sending FORM_MOVE or
-        startBombing in that same batch can consume the points first.
-        """
+        """Announce the committed pattern once. Payload is still vulnerable."""
         release,target,yaw,delay = group['lock']
         s = group['strike']
         kind = group['kind']
@@ -1361,10 +1377,14 @@ class AirWing(object):
                   round(group['ammo'],4),round(duration,3))
             s.update(phase='strafe',until=self.clock+duration,last=self.clock)
             out += [w.method('Avatar','receive_squadronFormation',[key,FORM_STRAFE]),
+                    w.method('Avatar','receive_squadronNotify',[group['index'],START_ATTACK]),
                     w.method('Avatar','receive_squadronAttackPlaneState',
                              [group['index'],params['strafeCost'],group['ammo']])]
             return
-        group.update(loaded=False,spent=True)
+        group['spent'] = True
+        form = FORM_MANUAL if manual else FORM_DROP
+        out += [w.method('Avatar','receive_squadronFormation',[key,form]),
+                w.method('Avatar','receive_squadronNotify',[group['index'],START_ATTACK])]
         # The dive reticle locks at entry. Losing or gaining a fighter
         # during the final approach must not silently resize that ellipse.
         disrupted = s['disrupted'] if 'disrupted' in s else self._disrupted(group)
@@ -1376,8 +1396,18 @@ class AirWing(object):
             points,s['aims'] = _torpedo_pattern(release,yaw,params,manual,count,disrupted,
                 self.pattern_rng,self.threat is group or bool(group.get('attackers')))
             out.append(w.method('Avatar','receive_startTorpedo',[key,disrupted,manual,points]))
-        out.append(w.method('Avatar','receive_bombDropped',[key]))
-        s.update(phase='dropping',points=points,until=self.clock+params['releaseTime'][manual])
+        form = FORM_MANUAL_EXIT if manual else FORM_EXIT
+        out.append(w.method('Avatar','receive_squadronFormation',[key,form]))
+        marker,window = s['window']
+        s.update(phase='dropping',points=points,aim_at=self.clock+marker,until=self.clock+window)
+
+    def _announce_target(self,w,out,group):
+        s = group['strike']
+        out.append(w.method('Avatar','receive_squadronDropBombs',
+                            [group['index'],s['locked_pos'],s['velocity']]))
+        if group['kind']=='Dive':
+            out.append(w.method('Avatar','receive_startBombing',[group['plane_id'],(0.,0.,0.)]))
+        del s['aim_at']
 
     def _release(self,w,out,group):
         release,target,yaw,delay = group['lock']
@@ -1386,23 +1416,20 @@ class AirWing(object):
         params,count = group['params'],group['count']
         points = s['points'][:count]
         interval = params['interval'][manual]
-        # The two vectors freeze the target marker, not the flight path.
-        # FinishBombingPlaneAction reads points on the formation transition.
-        form = FORM_MANUAL_EXIT if manual else FORM_EXIT
-        out.append(w.method('Avatar','receive_squadronFormation',[key,form]))
+        group['loaded'] = False
         if group['kind']=='Dive':
-            if len(points)!=len(s['points']):
-                out.append(w.method('Avatar','receive_prepareBombing',[key,s['disrupted'],manual,points]))
-            out.append(w.method('Avatar','receive_startBombing',[key,(0.,0.,0.)]))
             if self.effects:
                 item = FLIGHT_DATA['bombs'].get(str(params['item']))
                 damage = bomb_power(item,s.get('target_full',self.enemy_full),group['maximum'])
-                self.effects.drops(self.clock,self.owner,points,delay,damage,params['item'],interval)
+                # The falling window has already elapsed since startBombing.
+                # Effects.drops adds 0.01 seconds before its first impact.
+                self.effects.drops(self.clock,self.owner,points,1./7.-.01,damage,params['item'],interval)
         elif self.effects:
             out += self.effects.trails(self.clock,self.owner,release,yaw,params['item'],
                    params['speed']*SCALE,params['arming'],count,air_torpedo_power(params),0.,'air',
                    params['range'],points,s['aims'][:count])
-        out.append(w.method('Avatar','receive_squadronDropBombs',[index,s['locked_pos'],s['velocity']]))
+        out += [w.method('Avatar','receive_bombDropped',[key]),
+                w.method('Avatar','receive_squadronNotify',[index,END_ATTACK])]
         print('ocean release',round(self.clock,2),index,group['kind'],count,'manual' if manual else 'auto')
         # Wait for the last plane, including a full update for short bursts.
         s.update(phase='exit',remaining=params['exitDistance'][manual],
@@ -1452,6 +1479,8 @@ class AirWing(object):
             pos,_ = _advance(group,end,_distance(group['pos'],end)*fraction,
                              max(2.,params['height'][manual]*.4))
             _path(w,out,group,pos,min(dt,.5),yaw)
+            if 'aim_at' in s and self.clock+1.e-8>=s['aim_at']:
+                self._announce_target(w,out,group)
             if self.clock>=s['until']:
                 self._release(w,out,group)
             return
@@ -1485,8 +1514,7 @@ class AirWing(object):
         key,index = group['plane_id'],group['index']
         if not group.get('approaching'):
             group['approaching'] = True
-            out += [w.method('Avatar','receive_squadronFormation',[key,FORM_APPROACH]),
-                    w.method('Avatar','receive_squadronNotify',[index,START_ATTACK])]
+            out.append(w.method('Avatar','receive_squadronFormation',[key,FORM_APPROACH]))
         release,target,yaw,delay = plan
         manual = order['id']==ATTACK_GROUND
         params = group['params']
@@ -1505,9 +1533,11 @@ class AirWing(object):
         vx,vz = (0.,0.) if manual else ship['velocity']
         center = shift(release,yaw,-origin)
         prime = center
-        if group['kind']=='Bomber':
-            prime = shift(center,yaw,-min(_distance(entry,center),params['releaseTime'][manual]*rate))
+        window = None if fighter else self._release_window(group,manual,yaw,(vx,vz),delay)
+        if group['kind']=='Bomber' and window[0]<=1.:
+            prime = shift(center,yaw,-min(_distance(entry,center),window[1]*rate))
         group['strike'] = dict(phase='locked',manual=manual,prime=prime,center=center,
+                             window=window,
                              locked_pos=target if manual or group['kind']=='Dive' else ship['position'],
                              target_full=self.enemy_full if manual else ship['full'],
                              velocity=(0.,0.,0.) if manual else (vx,0.,vz))
@@ -1520,15 +1550,21 @@ class AirWing(object):
             marker = '%d|%d|%.9g|%.9g|%.9g|%d' % (
                 key,order['uniqueID'],target[0],target[2],yaw-math.pi,int(disrupted))
             out.append(w.method('Avatar','onChatMessage',[0,'offline_dive','',marker]))
-        form = FORM_STRAFE_ENTRY if fighter else (FORM_MANUAL if manual else FORM_DROP)
-        out += [w.method('Avatar','receive_squadronNotify',[index,LOCK_ATTACK]),
-                w.method('Avatar','receive_squadronFormation',[key,form])]
+        if fighter:
+            out.append(w.method('Avatar','receive_squadronFormation',[key,FORM_STRAFE_ENTRY]))
+        out.append(w.method('Avatar','receive_squadronNotify',[index,LOCK_ATTACK]))
+        if window and window[0]>1.:
+            self._prime(w,out,group)
 
     def _move(self, w, out, group):
         """Keep the scene path and minimap in sync, including idle orbits."""
         dt = self.clock - group['sample']
         route = group['route']
-        if dt < SAMPLE_INTERVAL:
+        strike = group.get('strike')
+        # Release deadlines can fall between movement samples.
+        due = (strike and strike['phase']=='dropping' and
+               self.clock+1.e-8 >= strike.get('aim_at',strike['until']))
+        if dt<=0. or dt < SAMPLE_INTERVAL and not due:
             return
         group['sample'] = self.clock
         if group['state'] == FLY:
@@ -1561,6 +1597,7 @@ class AirWing(object):
             return
         escort = order['id'] in (ESCORT_SHIP,FOLLOW_SHIP,ESCORT_PLANE,FOLLOW_PLANE)
         if order['id'] == LAND:
+            self._return_notice(w,out,group)
             target = _ahead(self.position, self.yaw, -APPROACH_DISTANCE, APPROACH_HEIGHT)
         elif goal['type'] == FRIEND_PLANE:
             friend = self._friend(goal['id'])

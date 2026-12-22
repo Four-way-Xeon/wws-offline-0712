@@ -119,6 +119,24 @@ def bomb_offsets(rng, count, ellipse, inner_ratio, fraction):
     return points
 
 
+def release_window(torpedo, manual, approach, attack_speed, along, eta, fall, nominal):
+    """Seconds from the pattern to its target message and confirmation.
+
+    Replay intervals cluster near 3 or 13 server samples before the target
+    message. Approximate the choice from the closing distance, using the
+    aircraft's base speed. The timing split is empirical, not a game constant.
+    """
+    if torpedo and manual:
+        # The original ground-drop parameter fits these attacks directly.
+        return max(0.,nominal-fall),nominal
+    if torpedo or manual:
+        early = approach+along*eta < attack_speed
+    else:
+        early = along<0.
+    marker = (13. if early else 3.)/7.
+    return marker,marker+fall
+
+
 def torpedo_clock(limit, speed, arming):
     """Air-torpedo stop report, last swept position and fuse, all in seconds."""
     ticks = int(math.floor(7.*limit/speed))

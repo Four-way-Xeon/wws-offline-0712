@@ -89,7 +89,7 @@ class NativeOrders(unittest.TestCase):
         self.assertFalse(group['loaded'])
         self.assertEqual(group['route'][0]['id'],LAND)
         self.assertFalse(self.post(2,ATTACK_SHIP))
-        self.assertEqual([m['id'] for m in packets if m['id'] in (149,133,113)],[149,113,133])
+        self.assertEqual([m['id'] for m in packets if m['id'] in (149,133,113)],[149,133,113])
         self.advance(40.,lambda:group['state']==PREPARING)
         self.assertEqual(group['state'],PREPARING)
         self.assertTrue(self.post(2,ATTACK_SHIP))
@@ -158,7 +158,7 @@ class NativeOrders(unittest.TestCase):
     def test_manual_drop_at_empty_point_is_a_miss(self):
         self.assertTrue(self.post(5,ATTACK_GROUND,POINT,0,100.,110.,0))
         packets = self.advance(40.)
-        self.assertEqual([m['id'] for m in packets if m['id'] in (148,130,133,113)],[148,113,130,133])
+        self.assertEqual([m['id'] for m in packets if m['id'] in (148,130,133,113)],[148,133,130,113])
         prepare = next(m for m in packets if m['id']==148)
         self.assertEqual(struct.unpack_from('<qBBB',raw(prepare)),(self.a.groups[5]['plane_id'],0,1,4))
         self.assertEqual(self.d.damage,0)
@@ -243,6 +243,71 @@ class NativeOrders(unittest.TestCase):
                 # out to the widened aiming points carried by the live trails.
                 self.assertGreater(g['params']['disruptedSpread'][1],g['params']['spread'][1])
 
+    def test_release_marker_and_confirmation_use_separate_updates(self):
+        for index in (2,5):
+            self.start()
+            a = self.a
+            a.patrol_at = self.d.next_bot = 999.
+            g = a.groups[index]
+            self.assertTrue(self.post(index,ATTACK_GROUND,POINT,0,0.,50.,0))
+            events = []
+            for step in xrange(1,21*50):
+                for m in a.tick(self.w,step/21.):
+                    if m['id'] in (83,148,149,133,130,113,141):
+                        events.append((step,ord(raw(m)[1]) if m['id']==83 else m['id']))
+                if events and events[-1][1]==6:
+                    break
+            ids = [k for t,k in events]
+            self.assertEqual(ids,[5,4,149,133,141,113,6] if index==2 else [5,4,148,133,130,113,6])
+            times = {k:t/21. for t,k in events}
+            self.assertAlmostEqual(times[113]-times[133],.3,delta=.05)
+            self.assertEqual(times[113],times[6])
+            self.assertEqual(times[4],times[149 if index==2 else 148])
+            if index==2:
+                self.assertAlmostEqual(times[113]-times[149],.7,delta=.05)
+                self.assertEqual(times[141],times[113])
+            else:
+                self.assertEqual(times[130],times[133])
+
+    def test_queued_return_notice_waits_until_the_waypoint_is_done(self):
+        a = self.a
+        a.patrol_at = self.d.next_bot = 999.
+        self.assertTrue(self.post(0,LAUNCH))
+        g = a.groups[0]
+        self.advance(18.,lambda:g['state']==FLY)
+        self.assertTrue(self.post(0,MOVE_TO,POINT,0,60.,75.))
+        command = self.post(0,LAND,append=True)
+        notice = self.w.method('Avatar','receive_squadronNotify',[0,7])
+        self.assertNotIn(notice,command)
+        before = self.advance(35.,lambda:g['route'] and g['route'][0]['id']==LAND)
+        self.assertNotIn(notice,before)
+        returning = self.advance(1.)
+        self.assertEqual(returning.count(notice),1)
+        self.assertEqual(g['state'],FLY)
+        self.assertNotIn(notice,self.advance(40.,lambda:g['state']==READY))
+        self.assertEqual(g['state'],READY)
+
+    def test_last_aircraft_lost_after_marker_does_not_release(self):
+        a = self.a
+        a.patrol_at = 999.
+        g = a.groups[2]
+        self.assertTrue(self.post(2,ATTACK_GROUND,POINT,0,0.,50.,0))
+        batch = []
+        for frame in xrange(1,21*50):
+            batch += a.tick(self.w,frame/21.)
+            if any(m['id']==133 for m in batch):
+                break
+        self.assertTrue(any(m['id']==133 for m in batch))
+        self.assertFalse(any(m['id'] in (113,141) for m in batch))
+        self.assertTrue(g['loaded'])
+        for _ in xrange(g['count']):
+            a._air_loss(self.w,batch,g,a.enemy_id)
+        batch += a.tick(self.w,a.clock+1.)
+        self.assertNotIn('strike',g)
+        self.assertFalse(any(m['id'] in (113,141) for m in batch))
+        self.assertNotIn(self.w.method('Avatar','receive_squadronNotify',[2,6]),batch)
+        self.assertEqual(a.effects.shots['airTorpedo'],0)
+
     def test_torpedo_models_match_their_lanes_and_live_trails(self):
         self.a.patrol_at = 999.
         g = self.a.groups[2]
@@ -251,7 +316,7 @@ class NativeOrders(unittest.TestCase):
         release,target,yaw,delay = g['lock']
         flight = next(raw(m) for m in begin if m['id']==149)
         self.assertEqual(struct.unpack_from('<qBBB',flight),(g['plane_id'],0,1,4))
-        self.assertEqual([m['id'] for m in begin if m['id'] in (149,113,133)],[149,113])
+        self.assertEqual([m['id'] for m in begin if m['id'] in (149,113,133)],[149])
         self.assertAlmostEqual(distance(release,target),46.)
         # The client adds a 12-unit forward offset to this path for each model.
         # Their aiming positions must still be ahead when the attack starts.
@@ -267,7 +332,7 @@ class NativeOrders(unittest.TestCase):
         aims = list(g['strike']['aims'])
         fired = self.advance(3.,lambda:self.d.shots['airTorpedo'])
         self.assertAlmostEqual(distance(g['pos'],release),12.26)
-        self.assertEqual([m['id'] for m in fired if m['id'] in (149,141,133)],[141,133])
+        self.assertEqual([m['id'] for m in fired if m['id'] in (149,141,133,113)],[133,141,113])
         pack = next(raw(m) for m in fired if m['id']==141)
         self.assertEqual(pack[:2],'\0\4')
         for i,point in enumerate(points):
@@ -553,10 +618,10 @@ class NativeOrders(unittest.TestCase):
                 released = {}
                 for step in xrange(1,601):
                     packets = a.tick(self.w,step*.5)
-                    # 113 primes the visual action. Only 133 confirms release.
+                    # 133 supplies the target. 113 confirms the actual release.
                     for packet in packets:
-                        if packet['id'] == 133:
-                            index = ord(raw(packet)[0])
+                        if packet['id'] == 113:
+                            index = (struct.unpack_from('<q',raw(packet))[0]>>32)-1
                             self.assertNotIn(index,released)
                             released[index] = a.groups[index]['count']
                             self.assertGreater(released[index],0)

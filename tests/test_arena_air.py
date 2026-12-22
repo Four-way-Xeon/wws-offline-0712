@@ -154,15 +154,15 @@ class ArenaAirTests(unittest.TestCase):
         # A surviving squadron can land with less than one plane lost to strafing.
         air.groups[0]['strafe_damage'] = .75
         land = air.handle(w, 45, '\0' * 4 + '\x00\x0b\x00\x00')
-        self.assertEqual(ids(land), [26, 145])
+        self.assertEqual(ids(land), [26, 145, 83])
+        self.assertEqual(contents(land[2]),'\0\7')
         self.assertEqual(struct.unpack('<BBq3fbBB', contents(land[1])[4:]),
                          (1, 84, 1001, -30., 0., 212., 0, 255, 0))
         approach = air.tick(w, 16.)
-        self.assertEqual(ids(approach), [26, 144, 129, 84, 84, 83, 125, 144, 115])
-        self.assertEqual(contents(approach[5]),'\0\7')
+        self.assertEqual(ids(approach), [26, 144, 129, 84, 84, 125, 144, 115])
         self.assertEqual([m['data'] for m in approach[3:5]], ['0006', '0007'])
-        self.assertEqual(struct.unpack('<qi', contents(approach[6])), (key, 4))
-        self.assertEqual([n[-1] for n in path_nodes(approach[7])[1]], [0, 4, 5])
+        self.assertEqual(struct.unpack('<qi', contents(approach[5])), (key, 4))
+        self.assertEqual([n[-1] for n in path_nodes(approach[6])[1]], [0, 4, 5])
         landing_end = air.active[7][0]
         self.assertGreater(landing_end,16.)
         landed = air.tick(w, landing_end)
@@ -188,7 +188,7 @@ class ArenaAirTests(unittest.TestCase):
         launched = air.tick(w, 11.)
         self.assertEqual([m['data'] for m in launched if m['id'] == 84], ['0005','0204'])
         self.assertEqual(ids(launched).count(135), 1)
-        self.assertEqual(ids(air.handle(w, 45, '\0\x0b\0\0')), [26, 145])
+        self.assertEqual(ids(air.handle(w, 45, '\0\x0b\0\0')), [26, 145, 83])
         self.assertEqual(air.handle(w, 45, '\1\x0c\0\0')[-1]['data'], '0103')
         self.assertEqual(air.handle(w, 22, '\0' * 4 + '\1')[-1]['data'], '0102')
         self.assertEqual(air.tick(w, 17.)[-1]['id'], 115)
@@ -287,10 +287,10 @@ class ArenaAirTests(unittest.TestCase):
         air.handle(w, 45, waypoint(0, 10., 105.))
         air.tick(w, 21.)
         self.assertEqual(air.hits, 0)
-        self.assertEqual(ids(air.handle(w, 45, '\0\x0b\0\0')), [26, 145])
+        self.assertEqual(ids(air.handle(w, 45, '\0\x0b\0\0')), [26, 145, 83])
         air.position = (20., 0., 200.)
         landing = air.tick(w, 30.)
-        self.assertEqual(ids(landing), [26, 144, 129, 84, 84, 83, 125, 144, 115])
+        self.assertEqual(ids(landing), [26, 144, 129, 84, 84, 125, 144, 115])
         x,y,z = air.groups[0]['pos']
         self.assertAlmostEqual(x, 20.)
         self.assertEqual((y,z), (5.,250.))

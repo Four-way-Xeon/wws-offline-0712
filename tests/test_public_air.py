@@ -47,5 +47,32 @@ class AirPatternTests(unittest.TestCase):
         self.assertEqual(air.torpedo_clock(1., 30., 0.), (0., 0., 0.))
 
 
+class AirCombatTests(unittest.TestCase):
+    def test_contact_rate_and_ammunition_are_independent(self):
+        self.assertEqual(air.fighter_contact(.5, .25, 4, .75, 15.), (.25,.05))
+        self.assertEqual(air.fighter_contact(.5, 20., 4, .75, 15.), (.5,.1))
+        self.assertEqual(air.fighter_contact(.5, 20., 2, .75, 15.), (.5,.05))
+        self.assertEqual(air.fighter_contact(-.5, 20., 4, .75, 15.), (0.,0.))
+
+    def test_splitting_elapsed_time_keeps_losses_and_remainder(self):
+        def simulate(step):
+            group = dict(count=30)
+            rng = random.Random(72)
+            for i in range(int(20/step)):
+                n = air.losses(group,'fight',step*.8,air.FIGHT_RATE,rng)
+                group['count'] -= n
+            return group
+        a,b = simulate(1.),simulate(.125)
+        self.assertEqual(a['count'],b['count'])
+        self.assertAlmostEqual(a['fight'],b['fight'])
+
+    def test_no_exposure_no_loss_and_no_overkill(self):
+        rng = random.Random(1)
+        state = dict(count=2)
+        self.assertEqual(air.losses(state,'fight',0.,1.,rng),0)
+        self.assertNotIn('fight',state)
+        self.assertEqual(air.losses(state,'fight',100.,1.,rng),2)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -9,7 +9,7 @@ import struct
 from collections import Counter
 
 from arena_codec import message, select
-from arena_air_model import bomb_offsets, lane_offset
+from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -80,12 +80,20 @@ def vitality_factor(group):
 
 
 def fighter_factor(group,target):
-    p = group['params']
+    p = group.get('params',{})
     advantage = p.get('dogfight',0.)
     if not advantage:
         return 1.
     higher = SKILL_DATA['planes'].get(str(target['icon']),(0,0.))[0]-p['tier']
     return 1.+advantage*max(0,higher)
+
+
+def _air_vitality(group):
+    params = group.get('params') or FLIGHT_DATA['planes'].get(str(group['icon']),{})
+    vitality = params.get('vitalityAir',params.get('vitality',0.))
+    if returning(group):
+        vitality *= params.get('returnHealth',1.)
+    return vitality*group.get('health_factor',1.)
 
 
 def _return_fire(defender,attacker,dt):
@@ -99,8 +107,7 @@ def _return_fire(defender,attacker,dt):
     passive = defender['params'].get('passive',0.)
     if not passive or not defender['count']:
         return 0
-    params = attacker.get('params') or FLIGHT_DATA['planes'].get(str(attacker['icon']),{})
-    vitality = params.get('vitalityAir',params.get('vitality',0.))
+    vitality = _air_vitality(attacker)
     if not vitality:
         return 0
     credit = attacker.get('passive_credit',0.)+max(0.,dt)*passive*defender['count']/vitality
@@ -231,6 +238,8 @@ def _torpedo_pattern(release,yaw,params,manual,count,disrupted=False,rng=random,
 
 
 def _launch(w, out, group, ship, yaw):
+    for key in ('fight_remaining','aa_credit','aa_threshold','passive_credit','strafe_damage'):
+        group.pop(key,None)
     # The *first* path after activation is special (md79720d5 29/21,43,51).
     # The client substitutes the hull's moving deck nodes and staggers the
     # individual models. A generic first point skips that whole sequence.
@@ -324,19 +333,19 @@ class Catapult(object):
             self._stop(w,out)
             return False
         if not g.get('intercept'):
-            g.update(intercept=patrol['plane_id'],contact_time=0.)
+            g.update(intercept=patrol['plane_id'])
             out += [w.method('Avatar','receive_targetID',[g['plane_id'],g['intercept'],False]),
                     w.method('Avatar','receive_squadronFormation',[g['plane_id'],FORM_FIGHT])]
         target = shift(patrol['pos'],wing.clock,4.)
         end,_ = _advance(g,target,dt*g['params']['move']*SCALE,g['height'])
         _path(w,out,g,end,dt)
-        g['contact_time'] = g['contact_time']+dt if gap<=18. else 0.
         if wing.fleet_air and gap<=18. and _return_fire(patrol,g,dt):
             wing.fleet_air.loss(out,g,patrol['plane_id'])
             return True
-        if g['contact_time']>=2.5*vitality_factor(patrol):
-            g['contact_time'] = 0.
-            wing._engagement_loss(w,out,patrol,g['plane_id'])
+        if gap<=18.:
+            n = wing._fighter_losses(g,patrol,dt)
+            if n:
+                wing._engagement_loss(w,out,patrol,g['plane_id'],n)
         return True
 
     def tick(self,w,wing):
@@ -370,6 +379,7 @@ class Catapult(object):
 class AirWing(object):
     def __init__(self, sid, ship_data, enemy_id=2001):
         self.pattern_rng = random.Random()
+        self.combat_rng = random.Random()
         self.map_bounds = None
         self.position, self.enemy_position = spawn_positions()
         self.yaw = math.pi
@@ -525,6 +535,12 @@ class AirWing(object):
         if not self.groups and fighter:
             self.patrol_spec = fighter
             self.patrol_charges = fighter['numConsumables']
+
+    def aircraft_bonus(self,health,recovery):
+        self.aircraft_health_factor = health
+        self.aircraft_recovery = recovery
+        for group in self.groups+[c.group for c in self.catapults]:
+            group['health_factor'] = health
 
     def _track(self,w,out,ship,target):
         # The client indexes airDefenseTargetId once for each fitted aura.
@@ -702,6 +718,15 @@ class AirWing(object):
             self.fleet_air.loss(out,target,attacker,count)
         else:
             self._patrol_loss(w,out,attacker,count)
+
+    def _fighter_losses(self,attacker,target,seconds):
+        # Floatplane records in older catalogs only carry speed and duration.
+        p = attacker.get('params',{})
+        if 'aura' not in p:
+            p = FLIGHT_DATA['planes'].get(str(attacker['icon']),{})
+        aura = p.get('aura',0.)*fighter_factor(attacker,target)
+        _,dose = fighter_contact(seconds,seconds,attacker['count'],aura,_air_vitality(target))
+        return roll_losses(target,'fight_remaining',dose,FIGHT_RATE,self.combat_rng)
 
     def _clear_route(self, w, out, group):
         if group['route']:
@@ -914,6 +939,7 @@ class AirWing(object):
         group.pop('aa_credit',None)
         group.pop('passive_credit',None)
         group.pop('strafe_damage',None)
+        group.pop('fight_remaining',None)
         kind = group['kind']
         fill = min(group['maximum'] - group['count'], self.pool[kind])
         self.pool[kind] -= fill
@@ -979,9 +1005,6 @@ class AirWing(object):
                                     [self.threat['plane_id'],False]))
         self.threat = target
         if target:
-            # Count time in contact, not time since this patrol spawned. A
-            # brief crossing or a switch of targets cannot cause an instant loss.
-            self.patrol['next_loss'] = self.clock + 4.*vitality_factor(target)
             out.append(w.method('Avatar','notifyStartAttackPlane',[target['index'],key,1]))
             if target['kind']!='Fighter':
                 out.append(w.method('Avatar','receive_squadronUpdatePassiveAura',
@@ -1093,7 +1116,7 @@ class AirWing(object):
         self._threat(w,out,target if target and _distance(end,target['pos'])<=18. else None)
         if self._defend(w,out,dt):
             return
-        if self.threat and self.clock>=patrol['next_loss']:
+        if self.threat and self._fighter_losses(patrol,target,dt):
             self._threat(w,out,None)
             self.float_loss(w,out,target,patrol['plane_id'],BY_FIGHTER,'float')
 
@@ -1149,11 +1172,14 @@ class AirWing(object):
         if not self.enemy_position:
             return
         if self.patrol is None and self.clock >= self.patrol_at:
-            fighter = next(g for g in self.groups if g['kind']=='Fighter')
+            fighter = next((g for g in self.groups if g['kind']=='Fighter'),None)
+            if fighter is None:
+                return
+            patrol_params = FLIGHT_DATA['planes'][str(fighter['icon'])]
             pos = shift(self.enemy_position,0.,25.,0.,fighter['height'])
             self.patrol = dict(plane_id=(1<<32)|self.enemy_id,icon=fighter['icon'],
                                pos=pos, yaw=0., team=1, loaded=False, count=3, kind='Fighter',
-                               sample=self.clock, exposure=0.,
+                               sample=self.clock, exposure=0.,params=patrol_params,ammo=patrol_params['ammo'],
                                height=fighter['height'],published=self.can_see_patrol is None)
             _active(w,out,self.patrol,True)
             _path(w,out,self.patrol,shift(pos,0.,3.,0.,fighter['height']),.3)
@@ -1190,11 +1216,13 @@ class AirWing(object):
                 self._patrol_loss(w,out,target['plane_id'],losses)
                 if not self.patrol:
                     return
-        if self.threat and self.clock>=patrol['next_loss']:
-            guarded = any(g.get('intercept') and _distance(end,g['pos'])<25. for g in flying)
-            patrol['next_loss'] = self.clock + (7. if guarded else 6.)*vitality_factor(target)
-            if not guarded:
+        if self.threat:
+            seconds = min(.5,delta,patrol['ammo'])
+            patrol['ammo'] -= seconds
+            for unused in xrange(self._fighter_losses(patrol,target,seconds)):
                 self._air_loss(w,out,target,patrol['plane_id'])
+            if not patrol['ammo']:
+                self._end_patrol(w,out)
 
     def _fleet_aa(self,w,out,dt):
         flying = [g for g in self.groups if g['state']==FLY and g['count']]
@@ -1257,24 +1285,27 @@ class AirWing(object):
             return True
         if not group.get('intercept'):
             group['intercept'] = patrol['plane_id']
-            group['next_air'] = self.clock + 1.5*vitality_factor(patrol)/fighter_factor(group,patrol)
             out += [w.method('Avatar','receive_targetID',[group['plane_id'],patrol['plane_id'],False]),
                     w.method('Avatar','receive_squadronFormation',[group['plane_id'],FORM_FIGHT]),
                     w.method('Avatar','receive_squadronAttackPlaneState',
-                        [group['index'],group['params']['ammo']*.12,group['ammo']])]
+                        [group['index'],1.,group['ammo']])]
+            return True
+        seconds = min(dt,group['ammo'])
         if self.fleet_air:
-            losses = _return_fire(patrol,group,dt)
+            losses = _return_fire(patrol,group,seconds)
             if losses:
                 self.fleet_air.loss(out,group,patrol['plane_id'],losses)
                 if group['state']!=FLY:
                     return True
-        if self.clock>=group['next_air']:
-            group['next_air'] = self.clock + 2.*vitality_factor(patrol)/fighter_factor(group,patrol)
-            cost = group['params']['ammo']/self.skills.get(11,{}).get('fightersAmmunitionCoefficient',1.)
-            self._spend(w,out,group,cost*.18,cost*.09)
-            self._engagement_loss(w,out,patrol,group['plane_id'])
-            if group['ammo']<=0.:
-                self._recall(w,out,group)
+        # The client interpolates rate 1. Publish the resulting balance on
+        # disengagement, as for the initial state, not on every movement sample.
+        group['spent'] = True
+        group['ammo'] -= seconds
+        count = self._fighter_losses(group,patrol,seconds)
+        if count:
+            self._engagement_loss(w,out,patrol,group['plane_id'],count)
+        if group['ammo']<=0.:
+            self._recall(w,out,group)
         return True
 
     def _lead(self,group,goal):
@@ -1402,10 +1433,7 @@ class AirWing(object):
             self._spend(w,out,group,seconds*params['strafeCost'],params['strafeCost'])
             for patrol in self._opposing_groups():
                 exposure = _strafe_exposure(start,yaw,patrol['pos'],advance,seconds,params['area'])
-                defender = patrol.get('params') or FLIGHT_DATA['planes'].get(str(patrol['icon']),{})
-                vitality = defender.get('vitalityAir',0.)
-                if returning(patrol):
-                    vitality *= defender.get('returnHealth',1.)
+                vitality = _air_vitality(patrol)
                 if exposure and vitality>0.:
                     # Deterministic local attrition, rather than two guaranteed
                     # kills on a single contact. Keep fractional exposure on the

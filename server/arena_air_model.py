@@ -1,6 +1,32 @@
 """Replay-based RTS aircraft approximations. No client data required on import."""
 import math
 
+# Losses per unit of observed exposure, fitted by whole replay. This is an
+# approximation of the distribution, not a claim about the native RNG.
+FIGHT_RATE = .872769
+
+
+def fighter_contact(seconds, ammo, count, aura, vitality):
+    spent = max(0.,min(seconds,ammo))
+    dose = spent*count*aura/vitality if vitality>0 else 0.
+    return spent,dose
+
+
+def losses(group, key, dose, rate, rng):
+    """Carry an exponential clock in exposure units across frame boundaries."""
+    if dose<=0. or not group['count']:
+        return 0
+    remaining = group.get(key)
+    if remaining is None:
+        remaining = rng.expovariate(rate)
+    n = 0
+    while dose>=remaining and n<group['count']:
+        n += 1
+        dose -= remaining
+        remaining = rng.expovariate(rate)
+    group[key] = max(0.,remaining-dose)
+    return n
+
 
 def lane_offset(rng, rank, count, width):
     """Rank zero is the rightmost lane. Sample once when the attack is primed."""

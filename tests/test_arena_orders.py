@@ -38,6 +38,7 @@ class NativeOrders(unittest.TestCase):
         self.d = Duel(self.w,*scene(sid))
         self.a = self.d.air
         self.a.pattern_rng.seed(712)
+        self.a.combat_rng.seed(712)
         self.a.initial(self.w)
         self.d.initial()
 
@@ -299,6 +300,23 @@ class NativeOrders(unittest.TestCase):
         self.assertTrue(0. < a.groups[0]['ammo'] < a.groups[0]['params']['ammo'])
         self.assertFalse(self.post(0,ATTACK_PLANE,ENEMY_PLANE,key))
         self.assertIsNone(a.groups[0]['intercept'])
+
+    def test_fighter_uses_elapsed_ammo_even_before_first_kill(self):
+        self.advance(18.)
+        a = self.a
+        fighter = a.groups[0]
+        a.patrol['fight_remaining'] = 999.
+        self.post(0,ATTACK_PLANE,ENEMY_PLANE,a.patrol['plane_id'])
+        self.advance(32.,lambda:fighter['intercept'])
+        self.assertTrue(fighter['intercept'])
+        before = fighter['ammo']
+        a._intercept(self.w,[],fighter,.25)
+        self.assertAlmostEqual(fighter['ammo'],before-.25)
+        fighter['ammo'] = .01
+        a._intercept(self.w,[],fighter,.25)
+        self.assertEqual(fighter['ammo'],0.)
+        self.assertEqual(fighter['route'][0]['id'],LAND)
+        self.assertIsNone(fighter['intercept'])
 
     def test_break_contact_and_empty_fighter_must_go_home(self):
         self.advance(18.)

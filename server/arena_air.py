@@ -4,10 +4,12 @@ import json
 import math
 import os
 import pickle
+import random
 import struct
 from collections import Counter
 
 from arena_codec import message, select
+from arena_air_model import bomb_offsets, lane_offset
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -205,27 +207,23 @@ def _strafe_exposure(start, yaw, target, advance, seconds, area):
     return max(0.,end-begin)*seconds
 
 
-def _dive_pattern(target,yaw,params,manual,count,disrupted=False):
-    """Repeatable pattern inside the aircraft's own displayed ellipse."""
-    width,length = params['disruptedEllipse' if disrupted else 'ellipse'][manual]
-    points = []
-    for i in xrange(count):
-        radius = math.sqrt((i+.5)/count)
-        angle = i*2.39996323
-        points.append(shift(target,yaw,length*radius*math.sin(angle),width*radius*math.cos(angle)))
-    return points
+def _dive_pattern(target,yaw,params,manual,count,disrupted=False,rng=random):
+    ellipse = params['disruptedEllipse' if disrupted else 'ellipse'][manual]
+    offsets = bomb_offsets(rng,count,ellipse,params.get('innerRatio'),params.get('innerFraction',0.))
+    return [shift(target,yaw,along,across) for across,along in offsets]
 
 
-def _torpedo_pattern(release,yaw,params,manual,count,disrupted=False):
-    """Match the aim overlay and the actual model at each formationPlace."""
-    # m923f4c55.getTorpedoingZone / getTorpedoDropPoint, no random jitter.
+def _torpedo_pattern(release,yaw,params,manual,count,disrupted=False,rng=random,under_attack=False):
+    """Each aircraft keeps its formation slot and samples its own lane."""
     # Sort only to assign lanes, then send both lists in original slot order.
     slots = TORPEDO_SLOTS[params['formation']]
     positions,aims = [None]*count,[None]*count
-    step = params['interval'][manual]*params['attack']*SCALE
+    speed = params.get('defenseSpeed',params['attack']) if under_attack else params['attack']
+    step = params['interval'][manual]*speed*SCALE
+    width = params['disruptedSpread' if disrupted else 'spread'][manual]
     for rank,i in enumerate(sorted(range(count),key=lambda i:slots[i][1],reverse=True)):
         forward,across = slots[i]
-        offset = ((count-1)*.5-rank)*params['disruptedSpread' if disrupted else 'spread'][manual]/count
+        offset = lane_offset(rng,rank,count,width)
         start = shift(release,yaw,forward-FORMATION_ORIGIN,across,-params['depth'])
         aims[i] = shift(release,yaw,params['aimDistance'],offset)
         positions[i] = shift(start,direction(start,aims[i]),step*i,0.,start[1])
@@ -371,6 +369,7 @@ class Catapult(object):
 
 class AirWing(object):
     def __init__(self, sid, ship_data, enemy_id=2001):
+        self.pattern_rng = random.Random()
         self.map_bounds = None
         self.position, self.enemy_position = spawn_positions()
         self.yaw = math.pi
@@ -437,6 +436,8 @@ class AirWing(object):
             params['tier'],params['passive'] = SKILL_DATA['planes'].get(str(icon),(0,0.))
             for speed_key in ('move','loaded','attack','escort'):
                 params[speed_key] *= f['airplanesSpeed']
+            if 'defenseSpeed' in params:
+                params['defenseSpeed'] *= f['airplanesSpeed']
             params['aura'] *= f['airplanesAntiAirAura']
             params['ammo'] *= f['airplanesAmmoCount']
             health = f['airplanesFighterVitalityTime' if kind=='Fighter' else 'airplanesBomberVitalityTime']
@@ -1344,10 +1345,11 @@ class AirWing(object):
         disrupted = s.get('disrupted',self.threat is group or bool(group.get('attackers')))
         s['disrupted'] = disrupted
         if kind=='Dive':
-            points = _dive_pattern(target,yaw,params,manual,count,disrupted)
+            points = _dive_pattern(target,yaw,params,manual,count,disrupted,self.pattern_rng)
             out.append(w.method('Avatar','receive_prepareBombing',[key,disrupted,manual,points]))
         else:
-            points,s['aims'] = _torpedo_pattern(release,yaw,params,manual,count,disrupted)
+            points,s['aims'] = _torpedo_pattern(release,yaw,params,manual,count,disrupted,
+                self.pattern_rng,self.threat is group or bool(group.get('attackers')))
             out.append(w.method('Avatar','receive_startTorpedo',[key,disrupted,manual,points]))
         out.append(w.method('Avatar','receive_bombDropped',[key]))
         s.update(phase='dropping',points=points,until=self.clock+params['releaseTime'][manual])
@@ -1372,7 +1374,7 @@ class AirWing(object):
                 self.effects.drops(self.clock,self.owner,points,delay,damage,params['item'],interval)
         elif self.effects:
             out += self.effects.trails(self.clock,self.owner,release,yaw,params['item'],
-                   params['speed']*SCALE,params['arming'],count,params['damage'],0.,'air',params['range'],points,s['aims'])
+                   params['speed']*SCALE,params['arming'],count,params['damage'],0.,'air',params['range'],points,s['aims'][:count])
         out.append(w.method('Avatar','receive_squadronDropBombs',[index,s['locked_pos'],s['velocity']]))
         print('ocean release',round(self.clock,2),index,group['kind'],count,'manual' if manual else 'auto')
         # Wait for the last plane, including a full update for short bursts.

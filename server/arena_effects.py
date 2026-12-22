@@ -3,6 +3,7 @@ import json
 import math
 import random
 from arena_dispersion import ellipse, point as spread_point
+from arena_air_model import torpedo_clock
 import os
 from collections import Counter
 from arena_ballistics import METRES_PER_UNIT, FLIGHT_TIME_SCALE, native_time_left, solve_shell, ShellPath
@@ -158,7 +159,7 @@ def _local(point, center, yaw, radius):
 def _passage(event, now, other, armor, pose):
     """Sweep a trail relative to one ship, stopping at shore or range."""
     start = event.get('checked',event['born'])
-    end = min(now,event['at'])
+    end = min(now,event.get('travel_until',event['at']))
     origin = event['point']
     vx, _, vz = event['vector']
     def at(t):
@@ -409,6 +410,9 @@ class Effects(object):
         return None
 
     def trails(self, now, owner, start, yaw, item, speed, arming, count, power, span, source, limit, origins=None,aims=None):
+        report,travel = limit/speed,limit/speed
+        if source=='air':
+            report,travel,arming = torpedo_clock(limit,speed,arming)
         self.volley += 1
         if owner==PLAYER:
             self.shots['airTorpedo' if source=='air' else 'ship'] += count
@@ -426,16 +430,16 @@ class Effects(object):
             vector = (math.sin(heading) * speed, 0., math.cos(heading) * speed)
             trail = dict(paramsID=item,pos=pos,dir=vector,ownerID=owner,salvoID=self.volley,skinID=0)
             published = self.torpedo_visible is None or self.torpedo_visible(owner,item,pos)
-            seconds = limit/speed
+            seconds = travel
             shore = None
             if self.terrain is not None:
                 end = tuple(p+v*seconds for p,v in zip(pos,vector))
                 if self.terrain.blocks((pos[0],0.,pos[2]),(end[0],0.,end[2])):
                     shore = self.terrain.clip_water(pos,end)
                     seconds = distance(pos,shore)/speed
-            key = self._add(owner, TORPEDO, power, 0., pos, now + seconds,
+            key = self._add(owner, TORPEDO, power, 0., pos, now + (seconds if shore is not None else report),
                             source, True, vector=vector, born=now, armed=now + arming,
-                            item=item,trail=trail,published=published,shore=shore)
+                            item=item,trail=trail,published=published,shore=shore,travel_until=now+seconds)
             trail['shotID'] = key
             if published:
                 trails.append(trail)
@@ -627,7 +631,7 @@ class Effects(object):
                 waiting.append(event)
                 continue
             if 'trail' in event and not event['published'] and now<event['at']:
-                point = tuple(p+v*(now-event['born']) for p,v in zip(event['point'],event['vector']))
+                point = tuple(p+v*(min(now,event['travel_until'])-event['born']) for p,v in zip(event['point'],event['vector']))
                 if self.torpedo_visible(event['owner'],event['item'],point):
                     trails.append(dict(event['trail'],pos=point))
                     event['published'] = True
@@ -651,7 +655,7 @@ class Effects(object):
                     x,_,z = event['point']
                     dx,_,dz = event['vector']
                     lo = event.get('checked',event['born'])-event['born']
-                    hi = min(now,event['at'])-event['born']
+                    hi = min(now,event.get('travel_until',event['at']))-event['born']
                 x0,x1 = x+lo*dx,x+hi*dx
                 z0,z1 = z+lo*dz,z+hi*dz
                 if x1<x0:x0,x1 = x1,x0
@@ -668,7 +672,7 @@ class Effects(object):
                             continue
                     contacts.append((distance(origin,hit),other.identity,contact))
             if 'vector' in event:
-                event['checked'] = now
+                event['checked'] = min(now,event.get('travel_until',event['at']))
             if contacts:
                 travel,identity,(point,inside,power,result) = min(contacts,key=lambda item:item[:2])
             elif now<deadline:
@@ -678,7 +682,7 @@ class Effects(object):
                 land = event.get('land') or event.get('shore')
                 point,inside,power,result = land or event['point'],False,0,None
                 if 'vector' in event and land is None:
-                    point = tuple(p+v*(event['at']-event['born']) for p,v in zip(point,event['vector']))
+                    point = tuple(p+v*(event.get('travel_until',event['at'])-event['born']) for p,v in zip(point,event['vector']))
             # Potential damage is a separate statistic at the actual stop.
             if (self.track_potential and event['owner']!=PLAYER and event['kind'] in (MAIN,SECONDARY)
                     and (inside or not land) and any(other.identity==PLAYER and
@@ -709,8 +713,14 @@ class Effects(object):
             else:
                 material = HIT_WATER
             if event['graphic'] and event.get('published',True):
+                hit_type = material << 2
+                if event['kind']==TORPEDO and event['source']=='air' and not inside:
+                    if contacts:
+                        hit_type = (HIT_ENTITY << 2) | 1
+                    elif land is None:
+                        hit_type = NO_HIT
                 stops.append(dict(pos=point, ownerID=event['owner'], shotID=event['shot'],
-                                  hitType=material << 2))
+                                  hitType=hit_type))
             elif not event['graphic'] and event.get('item'):
                 effects.append(dict(pos=point, paramsID=event['item'], hitType=material))
         self.pending = waiting

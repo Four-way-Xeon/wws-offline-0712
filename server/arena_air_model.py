@@ -1,0 +1,40 @@
+"""Replay-based RTS aircraft approximations. No client data required on import."""
+import math
+
+
+def lane_offset(rng, rank, count, width):
+    """Rank zero is the rightmost lane. Sample once when the attack is primed."""
+    return (.5*count-rank-rng.random())*float(width)/count
+
+
+def bomb_offsets(rng, count, ellipse, inner_ratio, fraction):
+    """Draw the inner quota for the entire flight, then shuffle model assignments."""
+    width,length = ellipse
+    rx,rz = inner_ratio or (0.,0.)
+    if not (0. < rx <= 1. and 0. < rz <= 1. and rx*rz < .999):
+        # Older catalogs only have the outside contour.
+        rx = rz = fraction = 0.
+    inside = int(count*min(1.,max(0.,fraction))+rng.random())
+    points = []
+    for i in range(count):
+        for attempt in range(128):
+            angle = 2.*math.pi*rng.random()
+            radius = math.sqrt(rng.random())
+            x,z = radius*math.cos(angle),radius*math.sin(angle)
+            if i < inside:
+                x,z = x*rx,z*rz
+                break
+            if not rx or (x/rx)**2+(z/rz)**2 > 1.:
+                break
+        else:
+            # A degenerate random stream must not block a battle tick.
+            x,z = (1.,0.) if rx < 1. else (0.,1.)
+        points.append((x*width,z*length))
+    rng.shuffle(points)
+    return points
+
+
+def torpedo_clock(limit, speed, arming):
+    """Air-torpedo stop report, last swept position and fuse, all in seconds."""
+    ticks = int(math.floor(7.*limit/speed))
+    return ticks/7., max(0,ticks-1)/7., arming+1./7. if arming else 0.

@@ -37,6 +37,7 @@ class NativeOrders(unittest.TestCase):
     def start(self,sid=HAKURYU):
         self.d = Duel(self.w,*scene(sid))
         self.a = self.d.air
+        self.a.pattern_rng.seed(712)
         self.a.initial(self.w)
         self.d.initial()
 
@@ -177,12 +178,17 @@ class NativeOrders(unittest.TestCase):
             key,flag,manual,count = struct.unpack_from('<qBBB',args)
             self.assertEqual((key,flag,manual,count),(g['plane_id'],defended,0,g['count']))
             width,length = g['params']['disruptedEllipse' if defended else 'ellipse'][0]
+            rx,rz = g['params']['innerRatio']
+            inside = 0
             for i in xrange(count):
                 x,y,z = struct.unpack_from('<3f',args,11+12*i)
                 dx,dz = x-center[0],z-center[2]
                 across = (dx*math.cos(yaw)-dz*math.sin(yaw))/width
                 along = (dx*math.sin(yaw)+dz*math.cos(yaw))/length
-                self.assertAlmostEqual(across**2+along**2,(i+.5)/count,4)
+                self.assertLessEqual(across**2+along**2,1.0001)
+                inside += int((across/rx)**2+(along/rz)**2<=1.)
+            quota = g['params']['innerFraction']*count
+            self.assertIn(inside,(math.floor(quota),math.ceil(quota)))
             packet = next(raw(m) for m in after if m['id']==133)
             index,x,y,z,vx,vy,vz = struct.unpack('<B6f',packet)
             self.assertLess(distance((x,y,z),center),.0001)
@@ -237,8 +243,9 @@ class NativeOrders(unittest.TestCase):
             points.append(point)
             self.assertAlmostEqual(point[0],-across,delta=.04)
             self.assertAlmostEqual(point[1],-g['params']['depth'])
-            self.assertAlmostEqual(g['strike']['aims'][i][0],-aim)
+            self.assertLessEqual(abs(g['strike']['aims'][i][0]+aim),1.125)
             self.assertLess(point[2],shift(g['pos'],yaw,12.)[2])
+        aims = list(g['strike']['aims'])
         fired = self.advance(3.,lambda:self.d.shots['airTorpedo'])
         self.assertAlmostEqual(distance(g['pos'],release),12.26)
         self.assertEqual([m['id'] for m in fired if m['id'] in (149,141,133)],[141,133])
@@ -251,6 +258,8 @@ class NativeOrders(unittest.TestCase):
             self.assertEqual(trail[5],0.)
             self.assertLess(trail[6],0.)
             self.assertAlmostEqual(math.hypot(trail[4],trail[6]),g['params']['speed']*SCALE,places=5)
+            projected = point[0]+(aims[i][2]-point[2])*trail[4]/trail[6]
+            self.assertAlmostEqual(projected,aims[i][0],places=4)
         self.assertEqual(self.d.damage,0)
         ending = self.advance(9.,lambda:not g['lock'])
         self.assertFalse(g['lock'])
@@ -598,6 +607,8 @@ class NativeOrders(unittest.TestCase):
         self.assertNotIn(self.w.method('Avatar','onRibbon',[22]),packets)
 
     def test_bow_on_ship_can_pass_between_manual_torpedo_lanes(self):
+        # This collision fixture requires the centre line of each lane.
+        self.a.pattern_rng.random = lambda:.5
         self.a.patrol_at = self.d.next_bot = 999.
         self.d._steer_bot = lambda:None
         self.d.bot.position = (0.,0.,50.)

@@ -144,6 +144,10 @@ def export(params):
                 # 1219756 AttackRadiusDrawer scales the displayed ellipse
                 # separately for attacks on a ship and a point.
                 outer = item['outterSalvoSize']
+                inner = item.get('innerSalvoSize')
+                if inner and all(outer):
+                    plane['innerRatio'] = [float(x)/y for x,y in zip(inner,outer)]
+                    plane['innerFraction'] = item.get('innerBombsPercentage',0.)/100.
                 plane['ellipse'] = [[size*coef for size,coef in zip(outer,obj[field])]
                                     for field in ('bombSalvoCoef','bombSalvoCoefGround')]
                 plane['disruptedEllipse'] = [[size*coef for size,coef in zip(outer,obj[field])]
@@ -154,6 +158,7 @@ def export(params):
                              spread=[obj['torpedoSpreading'],obj['torpedoSpreadingGround']],
                              disruptedSpread=[obj['torpedoSpreadingDefense'],obj['torpedoSpreadingGroundDefense']],
                              aimDistance=obj['torpedoAimDist'], depth=item['depth'],
+                             defenseSpeed=obj.get('speedDefense',obj['speedAttack']),
                              formation=obj['formationAttack'][0][0])
         if info.get('type') != 'Ship':
             continue

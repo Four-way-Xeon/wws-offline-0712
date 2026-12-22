@@ -303,6 +303,7 @@ class NativeOrders(unittest.TestCase):
         self.assertGreater(self.d.stats['planesLost'],0)
 
     def test_patrol_engagement_clears_pending_targets_and_conserves_ammo(self):
+        self.a.aa_components = ()  # The fighters must earn all three kills.
         self.advance(18.)
         a = self.a
         key = a.patrol['plane_id']
@@ -315,6 +316,7 @@ class NativeOrders(unittest.TestCase):
         self.advance(45.,lambda:a.patrol is None)
         self.assertEqual(a.down,3)
         self.assertEqual(self.d.stats['planesDown'],3)
+        self.assertEqual(a.down_by_ship,0)
         self.assertEqual(self.d.damage,0)
         self.assertFalse(a.groups[0]['route'])
         self.assertEqual([r['id'] for r in a.groups[1]['route']],[MOVE_TO])
@@ -323,6 +325,7 @@ class NativeOrders(unittest.TestCase):
         self.assertIsNone(a.groups[0]['intercept'])
 
     def test_fighter_uses_elapsed_ammo_even_before_first_kill(self):
+        self.a.aa_components = ()
         self.advance(18.)
         a = self.a
         fighter = a.groups[0]
@@ -340,6 +343,7 @@ class NativeOrders(unittest.TestCase):
         self.assertIsNone(fighter['intercept'])
 
     def test_break_contact_and_empty_fighter_must_go_home(self):
+        self.a.aa_components = ()
         self.advance(18.)
         a = self.a
         fighter = a.groups[0]
@@ -366,6 +370,7 @@ class NativeOrders(unittest.TestCase):
         self.assertEqual(self.d.damage,0)
 
     def test_zero_exit_penalty_keeps_the_whole_group(self):
+        self.a.aa_components = ()
         self.advance(18.)
         a = self.a
         fighter = a.groups[0]
@@ -432,6 +437,44 @@ class NativeOrders(unittest.TestCase):
         self.assertEqual(g['state'],LAUNCHING)
         self.assertEqual(a.pool,before)
 
+    def test_escort_accepts_only_pending_launch_and_clears_on_cancellation(self):
+        a = self.a
+        a.opening_service(self.w)
+        cover,target = a.groups[0],a.groups[2]
+        key = target['plane_id']
+        self.assertFalse(self.post(0,ESCORT_PLANE,FRIEND_PLANE,key))
+        self.assertTrue(self.post(2,ATTACK_SHIP))
+        self.assertTrue(self.post(0,ESCORT_PLANE,FRIEND_PLANE,key))
+        self.assertEqual(cover['route'][0]['primaryGoal']['position'],a.position)
+        self.assertFalse(self.post(2,FOLLOW_PLANE,FRIEND_PLANE,cover['plane_id']))
+        self.assertTrue(a.handle(self.w,CANCEL_ALL,cell('B',2)))
+        self.assertFalse(cover['route'])
+        self.assertFalse(self.post(0,ESCORT_PLANE,FRIEND_PLANE,key))
+        self.assertEqual(a.sorties,0)
+        self.assertTrue(self.post(2,LAUNCH))
+        self.assertTrue(self.post(0,FOLLOW_PLANE,FRIEND_PLANE,key))
+        a.deck_closed = True
+        a.tick(self.w,max(g['ready_at'] for g in a.groups)+.25)
+        self.assertTrue(a.handle(self.w,REMOVE_ORDER,cell('BB',2,target['order'])))
+        self.assertFalse(cover['route'])
+        self.assertEqual(target['state'],READY)
+
+    def test_escort_waits_over_the_ship_for_a_later_takeoff(self):
+        a = self.a
+        a.patrol_at = self.d.next_bot = 999.
+        a.opening_service(self.w)
+        cover,target = a.groups[0],a.groups[2]
+        target['ready_at'] = cover['ready_at']+cover['duration']+5.
+        self.assertTrue(self.post(2,MOVE_TO,POINT,0,20.,140.))
+        self.assertTrue(self.post(0,ESCORT_PLANE,FRIEND_PLANE,target['plane_id']))
+        self.advance(target['ready_at']-1.)
+        self.assertEqual((cover['state'],target['state']),(FLY,PREPARING))
+        self.assertEqual(cover['route'][0]['id'],ESCORT_PLANE)
+        self.advance(target['duration']+20.)
+        self.assertEqual(target['state'],FLY)
+        self.assertLess(distance(cover['pos'],target['pos']),40.)
+        self.assertEqual(cover['route'][0]['primaryGoal']['id'],target['plane_id'])
+
     def test_unspent_flight_keeps_manual_control_past_nominal_fuel(self):
         self.a.patrol_at = self.d.next_bot = 999.
         self.post(2,LAUNCH)
@@ -467,8 +510,11 @@ class NativeOrders(unittest.TestCase):
             # Send each returning group back up when its service finishes.
             # The second wave need not become ready on the same tick.
             self.advance(95.)
-            for _ in xrange(24):
+            for _ in xrange(60):
                 if d.outcome:break
+                if a.deck_closed:
+                    from arena_consumables import CONTROL
+                    d.handle(21,cell('b',CONTROL))
                 for g in a.groups:
                     if g['state']==READY and g['kind']!='Fighter':
                         self.assertTrue(self.post(g['index'],ATTACK_SHIP))
@@ -647,14 +693,14 @@ class NativeOrders(unittest.TestCase):
         self.assertFalse(g['spent'])
         self.assertEqual(self.d.damage,0)
 
-    def test_fitted_midway_ap_drop_on_musashi_keeps_normal_penetration_ribbons(self):
+    def midway_ap_drop(self,inner,outer):
         from test_arena_duel import MUSASHI
         row = _unfitted(True)
         row = row[:2]+(struct.pack('<I',3337498608),row[3])
         self.a = AirWing(MIDWAY,row)
-        # Four inner and two outer impacts over the casemate.
-        self.a.pattern_rng = FixedDrop(.8,[(0.,.25),(.5,.25),(.25,.16),(.75,.16),
-                                            (.25,.42),(.75,.42)])
+        # Four inner and two outer impacts, with controlled longitudinal offsets.
+        self.a.pattern_rng = FixedDrop(.8,[(0.,.25),(.5,.25),(.25,inner),(.75,inner),
+                                            (.25,outer),(.75,outer)])
         self.d = d = Duel(self.w,scene(MIDWAY)[0],scene(MUSASHI)[0],self.a)
         self.a.enemy_aa = ()
         self.a.initial(self.w)
@@ -663,7 +709,10 @@ class NativeOrders(unittest.TestCase):
         d._steer_bot = lambda:None
         d.bot.position = (0.,0.,50.)
         self.assertTrue(self.post(4,ATTACK_GROUND,POINT,0,0.,50.,0))
-        packets = self.advance(50.,lambda:d.stats['bombHits']>0)
+        return d,self.advance(50.,lambda:d.stats['bombHits']>0)
+
+    def test_fitted_midway_ap_drop_on_musashi_keeps_normal_penetration_ribbons(self):
+        d,packets = self.midway_ap_drop(.10,.38)
         self.assertEqual(d.hit_counts['armorBombpenetration'],6)
         self.assertEqual(d.stats['bombHits'],6)
         # Six hits each take 1320 from the hull, with at most 7700 more
@@ -672,6 +721,16 @@ class NativeOrders(unittest.TestCase):
         self.assertEqual(d.effects.section_hp[2001]['Cas'],0)
         self.assertEqual(packets.count(self.w.method('Avatar','onRibbon',[21])),6)
         self.assertNotIn(self.w.method('Avatar','onRibbon',[22]),packets)
+
+    def test_fitted_midway_ricochet_counts_a_hit_without_damage(self):
+        d,packets = self.midway_ap_drop(.16,.42)
+        self.assertEqual(d.stats['bombHits'],6)
+        self.assertEqual(d.hit_counts['armorBombpenetration'],5)
+        self.assertEqual(d.hit_counts['armorBombricochet'],1)
+        self.assertEqual(d.damage,5*2640)
+        self.assertEqual(d.effects.section_hp[2001]['Cas'],7700-5*1320)
+        self.assertEqual(packets.count(self.w.method('Avatar','onRibbon',[21])),5)
+        self.assertEqual(packets.count(self.w.method('Avatar','onRibbon',[23])),1)
 
     def test_bow_on_ship_can_pass_between_manual_torpedo_lanes(self):
         # This collision fixture requires the centre line of each lane.

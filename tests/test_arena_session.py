@@ -233,21 +233,27 @@ class Session(unittest.TestCase):
         a = self.arena
         escort = order(0,ESCORT_PLANE,FRIEND_PLANE,a.air.groups[3]['plane_id'])
         for index in (3,0,4,5,6,7):
-            self.assertTrue(self.send(ASSIGN_ORDER,order(index,ATTACK_SHIP) if index else escort))
-        self.advance(115.)
-        # The second wave need not catch exactly the same part of the deck.
-        self.assertEqual(d.stats['sorties'],6)
-        self.assertLessEqual(d.stats['bombHits'],d.shots['bomb'])
-        self.assertGreater(d.enemy_hp,0)
-        for index in (3,4):
-            self.assertTrue(self.send(ASSIGN_ORDER,order(index,ATTACK_SHIP)))
-        # An NPC salvo can now light the deck between the two departures.
-        # Use the same repair command as the player and verify that both
-        # groups actually take off, including when one was queued by fire.
-        for _ in xrange(65*8):
-            if a.air.deck_closed and a.air.sorties<8:
+            reply = self.send(ASSIGN_ORDER,order(index,ATTACK_SHIP) if index else escort)
+            self.assertEqual([raw(m) for m in reply['wireMessages'] if m['id']==93],
+                             [struct.pack('<BBB',index,ATTACK_SHIP if index else ESCORT_PLANE,1)])
+        # Reissue strikes as groups actually return. Count deck state packets
+        # independently from the report, including launches delayed by fire.
+        launches = []
+        for step in xrange(400*8):
+            if a.air.deck_closed and a.air.sorties<10:
                 self.send(21,cell('b',CONTROL))
-            self.tick(.125)
+            if step>=110*8 and step%16==0:
+                for group in a.air.groups[3:]:
+                    if group['state'] in (PREPARING,READY) and 'order' not in group and group['loaded']:
+                        idx = group['index']
+                        reply = self.send(ASSIGN_ORDER,order(idx,ATTACK_SHIP))
+                        self.assertEqual([raw(m) for m in reply['wireMessages'] if m['id']==93],
+                                         [struct.pack('<BBB',idx,ATTACK_SHIP,1)])
+                        launches.extend(ord(raw(m)[0]) for m in reply['wireMessages']
+                                        if m['id']==84 and ord(raw(m)[1])==LAUNCHING)
+            reply = self.tick(.125)
+            launches.extend(ord(raw(m)[0]) for m in reply.get('wireMessages',())
+                            if m['id']==84 and ord(raw(m)[1])==LAUNCHING)
             if a.phase!='running':
                 break
         self.assertEqual((a.phase,d.outcome),('finished','win'))
@@ -255,7 +261,10 @@ class Session(unittest.TestCase):
         self.assertEqual(report['airDamage']+report['fireDamage']+report['floodDamage'],
                          d.enemy_full+d.enemy_repair.restored)
         self.assertEqual(report['damage'],report['airDamage']+report['fireDamage']+report['floodDamage'])
-        self.assertEqual(report['sorties'],8)
+        self.assertEqual(set(launches[:6]),set((0,3,4,5,6,7)))
+        self.assertGreaterEqual(len(launches),8)
+        self.assertEqual(report['sorties'],len(launches))
+        self.assertLessEqual(d.stats['bombHits'],d.shots['bomb'])
         self.assertGreaterEqual(report['planesDown'],3)
         self.assertEqual(report['planesDown'],a.air.down)
         for field in ('bombHits','torpedoHits','planesLost','credits','xp','crewXP','freeXP'):

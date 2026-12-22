@@ -503,6 +503,8 @@ class AirWing(object):
 
     def float_loss(self,w,out,g,attacker,reason,cause):
         battery = self.catapults[g['index']]
+        if self.threat is g:
+            self._threat(w,out,None)
         battery._stop(w,out)
         out.append(w.method('Avatar','receive_planeDeath',[g['plane_id'],reason,attacker]))
         kind = 'Scout' if g['kind']=='Scout' else 'FloatFighter'
@@ -546,12 +548,13 @@ class AirWing(object):
             return
         if not self.aa_zones:
             return
+        visible = self.patrol and self.patrol.get('published',True)
         if self.ship_contacts:
             ships = self.ship_contacts()
             flying = [g for g in self.groups if g['state']==FLY and g['count']]
             flying.extend(c.group for c in self.catapults if c.group['state']==FLY)
             for identity,ship in sorted(ships.items()):
-                candidates = ([self.patrol] if self.patrol else []) if ship['team']==0 else flying
+                candidates = ([self.patrol] if visible else []) if ship['team']==0 else flying
                 if not ship['alive'] or identity==self.owner and not self.aa:
                     candidates = []
                 close = [(_distance(ship['position'],g['pos']),g['plane_id']) for g in candidates]
@@ -559,7 +562,7 @@ class AirWing(object):
                 self._track(w,out,identity,nearest[1] if nearest else 0,gap=nearest[0] if nearest else 0.)
             return
         target = 0
-        if self.aa and self.patrol and _distance(self.patrol['pos'],self.position)<self._aa_radius(self.owner):
+        if self.aa and visible and _distance(self.patrol['pos'],self.position)<=self._aa_radius(self.owner):
             target = self.patrol['plane_id']
         self._track(w,out,self.owner,target,gap=_distance(self.patrol['pos'],self.position) if target else 0.)
         active = [g for g in self.groups if g['state']==FLY and g['count']]
@@ -654,7 +657,7 @@ class AirWing(object):
             target = self._friend(key)
             if not target:
                 return None
-            pos,team = target['pos'],0
+            pos,team = self._friend_position(target),0
         elif kind == ENEMY_PLANE:
             target = self._air_target(None,key)
             if not target or not self.fleet_air and self.can_see_patrol and not self.can_see_patrol(target):
@@ -676,10 +679,21 @@ class AirWing(object):
         return min(east,max(west,x)),y,min(north,max(south,z))
 
     def _friend(self, key):
+        # A launch order reserves this sortie while its service timer runs.
+        # Do not expose other players' decks or idle squadrons as targets.
+        for g in self.groups:
+            if g['plane_id']!=key or not g['count']:
+                continue
+            if g['state'] in (PREPARING,IN_LAUNCH_QUEUE) and 'order' in g:
+                return g
+            return g if g['state'] in (LAUNCHING,FLY,IN_LAND_QUEUE) else None
         if self.fleet_air:
             return self.fleet_air.friend(self.team,key)
-        return next((g for g in self.groups if g['plane_id'] == key and
-                     g['state'] in (LAUNCHING, FLY, IN_LAND_QUEUE) and g['count']), None)
+
+    def _friend_position(self, group):
+        if group['state'] in (PREPARING,IN_LAUNCH_QUEUE):
+            return self.position
+        return group['pos']
 
     def _opposing_groups(self):
         if self.fleet_air:
@@ -869,6 +883,7 @@ class AirWing(object):
             self._stop_fight(w, out, group)
         if group['state']==PREPARING and 'order' in group:
             self._pop(w,out,group,CANCELED)
+            self._forget_target(w,out,group['plane_id'],False)
             return out
         changes = {IN_LAUNCH_QUEUE: (LAUNCHING, READY), IN_LAND_QUEUE: (LANDING, FLY)}
         if group['state'] not in changes:
@@ -877,6 +892,8 @@ class AirWing(object):
         self.queue[stage].remove(group)
         self._pop(w, out, group, CANCELED)
         self._state(w, out, group, previous)
+        if stage==LAUNCHING:
+            self._forget_target(w,out,group['plane_id'],False)
         if previous == FLY:
             group['sample'] = self.clock
         return out
@@ -1133,7 +1150,12 @@ class AirWing(object):
             defense = self.aa_factor if own else 1.
             power = sum(aura_strength(a,gap,selected,defense) for a in ship['aa'])
             damage[identity] = dt*power*scale/vitality
-        for identity in aa_losses(patrol,damage,self.combat_rng):
+        # Publish a new lock before a first, potentially lethal AA tick.
+        # _end_patrol clears the slots before removing the aircraft.
+        attackers = aa_losses(patrol,damage,self.combat_rng)
+        if attackers:
+            self.sync_defense(w,out)
+        for identity in attackers:
             self._patrol_loss(w,out,identity)
             if self.patrol is None:
                 return True
@@ -1545,7 +1567,7 @@ class AirWing(object):
             if not friend:
                 self._finish_order(w,out,group,CANCELED)
                 return
-            target = friend['pos']
+            target = self._friend_position(friend)
         elif goal['type'] == OWN_SHIP:
             target = self.position
         elif goal['type'] in (ENEMY_SHIP,FRIEND_SHIP):

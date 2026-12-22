@@ -289,13 +289,20 @@ class ArenaAirTests(unittest.TestCase):
         self.assertEqual(air.hits, 0)
         self.assertEqual(ids(air.handle(w, 45, '\0\x0b\0\0')), [26, 145])
         air.position = (20., 0., 200.)
-        self.assertEqual(ids(air.tick(w, 30.)), [26, 144, 129, 84, 84, 83, 125, 144, 115])
+        landing = air.tick(w, 30.)
+        self.assertEqual(ids(landing), [26, 144, 129, 84, 84, 83, 125, 144, 115])
         x,y,z = air.groups[0]['pos']
         self.assertAlmostEqual(x, 20.)
         self.assertEqual((y,z), (5.,250.))
-        self.assertEqual(ids(air.tick(w, 38.)), [26, 85, 134, 111, 84])
+        # Check the announced approach and the final model's stagger.
+        from arena_effects import SCALE
+        approach = max(4.,50./(air.groups[0]['params']['landingSpeed']*SCALE))
+        self.assertAlmostEqual(path_nodes(landing[-2])[1][1][4],approach,places=5)
+        end = 30.+approach+2.+.5*air.groups[0]['count']
+        self.assertEqual(air.tick(w,end-.01),[])
+        self.assertEqual(ids(air.tick(w,end+.01)), [26, 85, 134, 111, 84])
         self.assertEqual(air.groups[0]['pos'], air.position)
-        self.assertEqual(air.tick(w, 39.), [])
+        self.assertEqual(air.tick(w,end+1.), [])
         self.assertEqual(air.hits, 0)
 
     def test_turning_carrier_and_queued_departure(self):

@@ -10,6 +10,7 @@ from collections import Counter
 
 from arena_codec import message, select
 from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
+from arena_air_model import aa_losses, aura_strength, recover
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -44,25 +45,6 @@ FORM_EXIT, FORM_MANUAL_EXIT, FORM_STRAFE, FORM_STRAFE_ENTRY = 13, 14, 16, 17
 START_ATTACK, LOCK_ATTACK, END_ATTACK, LANDING_NOTICE = 4, 5, 6, 7
 BY_SHIP, BY_FIGHTER, BY_EXIT_FIGHT = 1, 6, 8
 FULL_ANIMATION = 1
-
-
-def _aa_attrition(group,contributions):
-    """Accumulate original aura strength/vitality ratios deterministically.
-
-    Ratios share the client's scale, so no invented HP multiplier is needed.
-    A partial contact persists until service, and overlapping ships combine.
-    """
-    ledger = group.setdefault('aa_credit',{})
-    for identity,damage in contributions.items():
-        ledger[identity] = ledger.get(identity,0.)+damage
-    attackers = []
-    while sum(ledger.values())>=1.-1e-9 and len(attackers)<group['count']:
-        total = sum(ledger.values())
-        attackers.append(max(ledger,key=lambda key:(ledger[key],-key)))
-        factor = max(0.,(total-1.)/total)
-        for key in ledger:
-            ledger[key] *= factor
-    return attackers
 
 
 def returning(group):
@@ -402,7 +384,9 @@ class AirWing(object):
         self.catapult_lost = False
         self.aa_zones = {}
         self.aa_components = ()
+        self.enemy_aa = ()
         self.aa_tracking = {}
+        self.aa_assignments = {}
         self.aa = True
         self.aa_factor = self.instruction_aa = 1.
         self.ai_aa_multiplier = 1.
@@ -528,9 +512,10 @@ class AirWing(object):
         self._state(w,out,g,READY)
         self.catapult_lost = all(c.group['state']==READY for c in self.catapults)
 
-    def configure_defense(self, own, enemy, fighter, components=()):
+    def configure_defense(self, own, enemy, fighter, components=(), enemy_components=()):
         self.aa_zones = {self.owner:own, self.enemy_id:enemy}
         self.aa_components = components
+        self.enemy_aa = enemy_components
         self.aa_tracking = {key:0 for key in self.aa_zones}
         if not self.groups and fighter:
             self.patrol_spec = fighter
@@ -542,15 +527,16 @@ class AirWing(object):
         for group in self.groups+[c.group for c in self.catapults]:
             group['health_factor'] = health
 
-    def _track(self,w,out,ship,target):
-        # The client indexes airDefenseTargetId once for each fitted aura.
-        # Attribute order inside components is client-dependent. The arcade
-        # scene assigns a single visual focus to the ship's active effects.
-        count = len(self.aa_zones.get(ship,()))
-        if not count or self.aa_tracking[ship]==target:
+    def _track(self,w,out,ship,target,slots=None,gap=0.):
+        # One visible target per fitted aura, in the exported component order.
+        ranges = self.aa_zones.get(ship,())
+        if slots is None or len(slots)!=len(ranges):
+            slots = [target if gap<=radius else 0 for radius in ranges]
+        if not ranges or self.aa_assignments.get(ship,[0]*len(ranges))==slots:
             return
-        self.aa_tracking[ship] = target
-        out.extend([select(ship),w.property('Vehicle','airDefenseTargetId',[target]*count),select()])
+        self.aa_tracking[ship] = target if target and target in slots else next((x for x in slots if x),0)
+        self.aa_assignments[ship] = slots
+        out.extend([select(ship),w.property('Vehicle','airDefenseTargetId',slots),select()])
 
     def sync_defense(self,w,out):
         if self.fleet_air:
@@ -568,27 +554,20 @@ class AirWing(object):
                     candidates = []
                 close = [(_distance(ship['position'],g['pos']),g['plane_id']) for g in candidates]
                 nearest = min(close) if close else None
-                self._track(w,out,identity,nearest[1] if nearest and nearest[0]<self._aa_radius(identity) else 0)
+                self._track(w,out,identity,nearest[1] if nearest else 0,gap=nearest[0] if nearest else 0.)
             return
         target = 0
         if self.aa and self.patrol and _distance(self.patrol['pos'],self.position)<self._aa_radius(self.owner):
             target = self.patrol['plane_id']
-        self._track(w,out,self.owner,target)
+        self._track(w,out,self.owner,target,gap=_distance(self.patrol['pos'],self.position) if target else 0.)
         active = [g for g in self.groups if g['state']==FLY and g['count']]
         active.extend(c.group for c in self.catapults if c.group['state']==FLY)
         nearest = min((_distance(self.enemy_position,g['pos']),g['plane_id'])
                       for g in active) if active and self.enemy_position else None
-        self._track(w,out,self.enemy_id,nearest[1] if nearest and
-                    nearest[0]<self._aa_radius(self.enemy_id) else 0)
+        self._track(w,out,self.enemy_id,nearest[1] if nearest else 0,gap=nearest[0] if nearest else 0.)
 
     def _aa_radius(self,ship):
-        if self.ship_contacts:
-            return max(self.aa_zones.get(ship,[]) or [0.])
-        # Only use the innermost engagement area in this short local match.
-        cap = 65. if ship==self.owner else 50.
-        if ship not in self.aa_zones:
-            return cap
-        return min(cap,max(self.aa_zones[ship] or [0.]))
+        return max(self.aa_zones.get(ship,[]) or [0.])
 
     def initial(self, w):
         """Once after onFirstVehicleBoard. The client has created ownSquadrons."""
@@ -940,6 +919,7 @@ class AirWing(object):
         group.pop('passive_credit',None)
         group.pop('strafe_damage',None)
         group.pop('fight_remaining',None)
+        group.pop('aa_threshold',None)
         kind = group['kind']
         fill = min(group['maximum'] - group['count'], self.pool[kind])
         self.pool[kind] -= fill
@@ -1122,45 +1102,27 @@ class AirWing(object):
 
     def _defend(self,w,out,dt):
         patrol = self.patrol
-        if self.ship_contacts:
-            params = patrol.get('params') or FLIGHT_DATA['planes'].get(str(patrol['icon']),{})
-            vitality = params.get('vitality',0.)
-            if not vitality:
-                return False
-            damage = Counter()
-            for identity,ship in sorted(self.ship_contacts().items()):
-                active = ship['alive'] and ship['team']==0 and (identity!=self.owner or self.aa)
-                if active:
-                    gap = _distance(patrol['pos'],ship['position'])
-                    for aura in ship['aa']:
-                        if gap<=aura['range']:
-                            if identity!=self.owner:
-                                factor = self.ai_aa_multiplier
-                            else:
-                                factor = self.instruction_aa*(max(1.,self.aa_factor) if aura['defensive'] else 1.)
-                                if self.aa_goal==patrol['plane_id']:
-                                    factor *= aura.get('manual',1.)
-                            damage[identity] += dt*aura['strength']*factor/vitality
-            for identity in _aa_attrition(patrol,damage):
-                self._patrol_loss(w,out,identity)
-                if self.patrol is None:
-                    return True
+        params = patrol.get('params') or FLIGHT_DATA['planes'].get(str(patrol['icon']),{})
+        vitality = params.get('vitality',0.)
+        if not vitality:
             return False
-        gap = _distance(patrol['pos'],self.position)
-        if self.aa and gap<self._aa_radius(self.owner):
-            factor = self.skills.get(1,{}).get('airDefenceEfficiencyCoefficient',1.)
-            if self.aa_goal==patrol['plane_id'] and 27 in self.skills:
-                zones = [a for a in self.aa_components if gap<=a['range']]
-                total = sum(a['strength'] for a in zones)
-                if total:
-                    factor *= sum(a['strength']*a.get('manual',1.) for a in zones)/total
-            patrol['exposure'] += dt*max(1.,self.aa_factor)*self.instruction_aa*factor
-            if patrol['exposure']>=4.:
-                patrol['exposure'] -= 4.
-                self._patrol_loss(w,out,self.owner)
-                return self.patrol is None
-        else:
-            patrol['exposure'] = 0.
+        ships = self.ship_contacts() if self.ship_contacts else {
+            self.owner:dict(position=self.position,alive=True,team=0,aa=self.aa_components)}
+        damage = Counter()
+        for identity,ship in sorted(ships.items()):
+            if not ship['alive'] or ship['team']!=0 or identity==self.owner and not self.aa:
+                continue
+            gap = _distance(patrol['pos'],ship['position'])
+            own = identity==self.owner
+            selected = own and self.aa_goal==patrol['plane_id']
+            scale = self.instruction_aa if own else self.ai_aa_multiplier
+            defense = self.aa_factor if own else 1.
+            power = sum(aura_strength(a,gap,selected,defense) for a in ship['aa'])
+            damage[identity] = dt*power*scale/vitality
+        for identity in aa_losses(patrol,damage,self.combat_rng):
+            self._patrol_loss(w,out,identity)
+            if self.patrol is None:
+                return True
         return False
 
     def _opposition(self,w,out,dt):
@@ -1185,14 +1147,6 @@ class AirWing(object):
             _path(w,out,self.patrol,shift(pos,0.,3.,0.,fighter['height']),.3)
         patrol = self.patrol
         flying = [g for g in self.groups if g['state']==FLY and g['count']]
-        for g in flying if not self.ship_contacts else []:
-            if _distance(g['pos'],self.enemy_position) < self._aa_radius(self.enemy_id):
-                g['exposure'] += dt*self.ai_aa_multiplier/vitality_factor(g)
-                if g['exposure'] >= 5.:
-                    g['exposure'] -= 5.
-                    self._air_loss(w,out,g,self.enemy_id)
-            else:
-                g['exposure'] = max(0.,g['exposure']-dt)
         if not patrol or self.clock - patrol['sample'] < SAMPLE_INTERVAL:
             return
         delta = self.clock - patrol['sample']
@@ -1228,7 +1182,10 @@ class AirWing(object):
         flying = [g for g in self.groups if g['state']==FLY and g['count']]
         flying.extend(c.group for c in self.catapults if c.group['state']==FLY)
         damage = dict((g['plane_id'],Counter()) for g in flying)
-        for identity,ship in sorted(self.ship_contacts().items()):
+        ships = self.ship_contacts() if self.ship_contacts else {
+            self.enemy_id:dict(position=self.enemy_position,alive=self.enemy_position is not None,
+                               team=1,aa=self.enemy_aa)}
+        for identity,ship in sorted(ships.items()):
             if not ship['alive'] or ship['team']!=1:
                 continue
             for aura in ship['aa']:
@@ -1244,15 +1201,11 @@ class AirWing(object):
                 if vitality:
                     damage[group['plane_id']][identity] += dt*aura['strength']*self.ai_aa_multiplier/vitality
         for group in flying:
-            ledger = group.get('aa_credit')
-            if ledger and self.aircraft_recovery:
-                recovery = max(0.,1.-dt*self.aircraft_recovery*group['count']/sum(ledger.values())) if any(ledger.values()) else 0.
-                for identity in ledger:
-                    ledger[identity] *= recovery
+            recover(group,dt*self.aircraft_recovery)
             if self.aircraft_health_factor!=1.:
                 for identity in damage[group['plane_id']]:
                     damage[group['plane_id']][identity] /= self.aircraft_health_factor
-            for identity in _aa_attrition(group,damage[group['plane_id']]):
+            for identity in aa_losses(group,damage[group['plane_id']],self.combat_rng):
                 if group['state']!=FLY:
                     break
                 if self.catapult and 'route' not in group:
@@ -1349,6 +1302,11 @@ class AirWing(object):
             target = self._inside_map((target[0]+vx*lead,0.,target[2]+vz*lead))
         return shift(target,yaw,-offset),target,yaw,delay
 
+    def _disrupted(self,group):
+        if self.threat is group or group.get('attackers'):
+            return True
+        return bool(self.fleet_air and self.fleet_air.disrupts(group))
+
     def _prime(self,w,out,group):
         """Leave an animation window between targeting and physical release.
 
@@ -1373,7 +1331,7 @@ class AirWing(object):
         group.update(loaded=False,spent=True)
         # The dive reticle locks at entry. Losing or gaining a fighter
         # during the final approach must not silently resize that ellipse.
-        disrupted = s.get('disrupted',self.threat is group or bool(group.get('attackers')))
+        disrupted = s['disrupted'] if 'disrupted' in s else self._disrupted(group)
         s['disrupted'] = disrupted
         if kind=='Dive':
             points = _dive_pattern(target,yaw,params,manual,count,disrupted,self.pattern_rng)
@@ -1516,7 +1474,7 @@ class AirWing(object):
                              target_full=self.enemy_full if manual else ship['full'],
                              velocity=(0.,0.,0.) if manual else (vx,0.,vz))
         if group['kind']=='Dive':
-            disrupted = self.threat is group or bool(group.get('attackers'))
+            disrupted = self._disrupted(group)
             group['strike']['disrupted'] = disrupted
             # The native lock notice carries no coordinates. Send the
             # committed centre and approach angle to this order before
@@ -1646,7 +1604,7 @@ class AirWing(object):
                 self._opposition(w,out,min(.5,dt))
             elif self.patrol_spec and dt:
                 self._surface_patrol(w,out)
-            if self.ship_contacts and dt:
+            if (self.ship_contacts or self.enemy_aa) and dt:
                 self._fleet_aa(w,out,min(.5,dt))
             self._sync_patrol_visibility(w,out)
         for group in self.groups:

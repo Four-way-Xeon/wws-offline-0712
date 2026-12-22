@@ -289,6 +289,7 @@ class ConsumablesTest(unittest.TestCase):
         self.assertEqual(d.air.down,0)
         self.assertEqual(d.air.patrol['exposure'],0.)
         d.bot.position = d.player.position
+        d.air.patrol['aa_threshold'] = .001
         self.assertTrue(self.use(d,DEFENSE))
         packets = []
         for i in xrange(12):

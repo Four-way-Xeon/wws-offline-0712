@@ -39,6 +39,8 @@ class NativeOrders(unittest.TestCase):
         self.a = self.d.air
         self.a.pattern_rng.seed(712)
         self.a.combat_rng.seed(712)
+        # Keep unrelated ship AA out of geometry, order and reserve fixtures.
+        self.a.enemy_aa = ()
         self.a.initial(self.w)
         self.d.initial()
 
@@ -272,7 +274,9 @@ class NativeOrders(unittest.TestCase):
     def test_contact_notices_and_defensive_effect_only_during_attack(self):
         self.post(2,ATTACK_SHIP)
         g = self.a.groups[2]
-        packets = self.advance(46.)
+        packets = self.advance(18.)
+        g['fight_remaining'] = .001
+        packets += self.advance(28.)
         notices = [(m['id'],raw(m)) for m in packets if m['id'] in (122,123,120)]
         self.assertEqual([v[0] for v in notices],[122,120,123,120])
         self.assertEqual(notices[0][1],notices[2][1])
@@ -607,7 +611,9 @@ class NativeOrders(unittest.TestCase):
         row = _unfitted(True)
         row = row[:2]+(struct.pack('<I',3337498608),row[3])
         self.a = AirWing(MIDWAY,row)
+        self.a.pattern_rng.seed(712)
         self.d = d = Duel(self.w,scene(MIDWAY)[0],scene(MUSASHI)[0],self.a)
+        self.a.enemy_aa = ()
         self.a.initial(self.w)
         d.initial()
         self.a.patrol_at = d.next_bot = 999.

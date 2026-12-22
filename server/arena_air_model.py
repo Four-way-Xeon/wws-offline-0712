@@ -4,6 +4,65 @@ import math
 # Losses per unit of observed exposure, fitted by whole replay. This is an
 # approximation of the distribution, not a claim about the native RNG.
 FIGHT_RATE = .872769
+AA_RATE = .583586
+
+
+def aura_strength(aura, gap, selected=False, defense=1.):
+    if gap > aura['range']:
+        return 0.
+    strength = aura['strength']
+    if selected:
+        strength *= aura.get('selected',1.)*aura.get('manual',1.)
+    if aura.get('defensive'):
+        strength *= max(1.,defense)
+    return strength
+
+
+def dispersion(auras, gap, defense):
+    return defense>1. and any(a.get('defensive') and gap<=a['range'] for a in auras)
+
+
+def recover(group, amount):
+    ledger = group.get('aa_credit')
+    if amount>0. and ledger:
+        total = sum(ledger.values())
+        if total:
+            ratio = max(0.,1.-amount*group['count']/total)
+            for k in ledger:
+                ledger[k] *= ratio
+
+
+def aa_losses(group, contributions, rng):
+    """Combine circles on one target before drawing losses. Keep healable
+    exposure, but attribute a loss to a ship currently firing on this group.
+    """
+    live = sorted((k,x) for k,x in contributions.items() if x>0.)
+    if not live or not group['count']:
+        return []
+    ledger = group.setdefault('aa_credit',{})
+    for k,x in live:
+        ledger[k] = ledger.get(k,0.)+x
+    current = sum(x for k,x in live)
+    threshold = group.get('aa_threshold')
+    if threshold is None:
+        threshold = rng.expovariate(AA_RATE)
+    total = sum(ledger.values())
+    remaining = total
+    attackers = []
+    while remaining+1.e-10>=threshold and len(attackers)<group['count']:
+        pick = rng.random()*current
+        for k,x in live:
+            pick -= x
+            if pick<=0.:
+                break
+        attackers.append(k)
+        remaining = max(0.,remaining-threshold)
+        threshold = rng.expovariate(AA_RATE)
+    group['aa_threshold'] = threshold
+    if attackers:
+        for k in ledger:
+            ledger[k] *= remaining/total
+    return attackers
 
 
 def fighter_contact(seconds, ammo, count, aura, vitality):

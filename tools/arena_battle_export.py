@@ -61,6 +61,7 @@ def aura_profiles(part):
         guns=[part[m] for m in zone['guns']]
         result.append(dict(range=guns[0]['antiAirAuraDistance'],
                            strength=sum(g.get('antiAirAuraStrength',0.) for g in guns),
+                           selected=zone.get('selectedTargetCoeff',1.),
                            defensive=bool(zone.get('enableDispersion'))))
     return result
 

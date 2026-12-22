@@ -73,6 +73,38 @@ class AirCombatTests(unittest.TestCase):
         self.assertNotIn('fight',state)
         self.assertEqual(air.losses(state,'fight',100.,1.,rng),2)
 
+    def test_aa_short_contact_can_kill_but_is_not_guaranteed(self):
+        rng = random.Random(240)
+        killed = sum(len(air.aa_losses(dict(count=1),{8:.4},rng)) for i in range(10000))
+        self.assertAlmostEqual(killed/10000.,1.-math.exp(-.4*air.AA_RATE),delta=.016)
+
+    def test_aa_carries_exposure_but_only_active_sources_can_finish(self):
+        g = dict(count=4,aa_threshold=.5)
+        rng = random.Random(123)
+        self.assertEqual(air.aa_losses(g,{3:.3},rng),[])
+        self.assertEqual(air.aa_losses(g,{6:0.},rng),[])
+        self.assertEqual(air.aa_losses(g,{6:.2},rng),[6])
+        self.assertAlmostEqual(sum(g['aa_credit'].values()),0.)
+
+    def test_aa_selection_and_boosts(self):
+        short = dict(range=20.,defensive=False,strength=1.,manual=2.,selected=1.3)
+        far = dict(short,range=80.,defensive=True)
+        self.assertEqual(air.aura_strength(short,25.,True,3.),0.)
+        self.assertEqual(air.aura_strength(short,10.,False,3.),1.)
+        self.assertAlmostEqual(air.aura_strength(far,50.,True,3.),7.8)
+        self.assertFalse(air.dispersion([short,far],81.,3.))
+        self.assertFalse(air.dispersion([short,far],15.,1.))
+        self.assertTrue(air.dispersion([short,far],50.,3.))
+
+    def test_recovery_cannot_make_credit_negative(self):
+        g = dict(count=3,aa_threshold=2.)
+        rng = random.Random(123)
+        air.aa_losses(g,{3:.6,4:.4},rng)
+        air.recover(g,.25)
+        self.assertAlmostEqual(sum(g['aa_credit'].values()),.25)
+        air.recover(g,1.)
+        self.assertEqual(sum(g['aa_credit'].values()),0.)
+
 
 if __name__ == '__main__':
     unittest.main()

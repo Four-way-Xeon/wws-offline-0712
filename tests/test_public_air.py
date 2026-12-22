@@ -46,6 +46,12 @@ class AirPatternTests(unittest.TestCase):
         self.assertEqual(air.torpedo_clock(10., 4., 1.3), (17./7, 16./7, 1.3+1./7))
         self.assertEqual(air.torpedo_clock(1., 30., 0.), (0., 0., 0.))
 
+    def test_airborne_power_uses_projectile_and_preserves_old_catalog_fallback(self):
+        self.assertEqual(air.air_torpedo_power(dict(damage=900)),900)
+        self.assertEqual(air.air_torpedo_power(dict(damage=900,torpedoAlpha=2400,torpedoSplash=500)),825)
+        self.assertEqual(air.bomb_power(dict(alphaDamage=5000),10000,4),1650)
+        self.assertEqual(air.bomb_power(dict(alphaDamage=5000),50000,6),1650)
+
 
 class AirCombatTests(unittest.TestCase):
     def test_contact_rate_and_ammunition_are_independent(self):

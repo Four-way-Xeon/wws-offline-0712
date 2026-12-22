@@ -11,6 +11,7 @@ from collections import Counter
 from arena_codec import message, select
 from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
 from arena_air_model import aa_losses, aura_strength, recover
+from arena_air_model import air_torpedo_power, bomb_power
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -1371,11 +1372,13 @@ class AirWing(object):
                 out.append(w.method('Avatar','receive_prepareBombing',[key,s['disrupted'],manual,points]))
             out.append(w.method('Avatar','receive_startBombing',[key,(0.,0.,0.)]))
             if self.effects:
-                damage = max(1,int(.245*s.get('target_full',self.enemy_full)/group['maximum']))
+                item = FLIGHT_DATA['bombs'].get(str(params['item']))
+                damage = bomb_power(item,s.get('target_full',self.enemy_full),group['maximum'])
                 self.effects.drops(self.clock,self.owner,points,delay,damage,params['item'],interval)
         elif self.effects:
             out += self.effects.trails(self.clock,self.owner,release,yaw,params['item'],
-                   params['speed']*SCALE,params['arming'],count,params['damage'],0.,'air',params['range'],points,s['aims'][:count])
+                   params['speed']*SCALE,params['arming'],count,air_torpedo_power(params),0.,'air',
+                   params['range'],points,s['aims'][:count])
         out.append(w.method('Avatar','receive_squadronDropBombs',[index,s['locked_pos'],s['velocity']]))
         print('ocean release',round(self.clock,2),index,group['kind'],count,'manual' if manual else 'auto')
         # Wait for the last plane, including a full update for short bursts.

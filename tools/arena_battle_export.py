@@ -156,6 +156,7 @@ def export(params):
             elif info['species']=='Bomber':
                 # ShipParams.getTorpedoDamage, also used by the port for aircraft.
                 plane.update(damage=int(round(item['alphaDamage']/3.+item['damage'])),
+                             torpedoAlpha=item['alphaDamage'],torpedoSplash=item['damage'],
                              spread=[obj['torpedoSpreading'],obj['torpedoSpreadingGround']],
                              disruptedSpread=[obj['torpedoSpreadingDefense'],obj['torpedoSpreadingGroundDefense']],
                              aimDistance=obj['torpedoAimDist'], depth=item['depth'],

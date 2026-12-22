@@ -123,3 +123,17 @@ def torpedo_clock(limit, speed, arming):
     """Air-torpedo stop report, last swept position and fuse, all in seconds."""
     ticks = int(math.floor(7.*limit/speed))
     return ticks/7., max(0,ticks-1)/7., arming+1./7. if arming else 0.
+
+
+def air_torpedo_power(params):
+    """Approximate a full unsaturated hit before the existing belt check."""
+    if 'torpedoAlpha' not in params:
+        return params['damage']
+    return int(round(.33*(params['torpedoAlpha']+.2*params['torpedoSplash'])))
+
+
+def bomb_power(item, target_hp, maximum):
+    """Non-armored battles only. Armor tracing still prices each penetration."""
+    if item and item.get('alphaDamage'):
+        return max(1,int(.33*item['alphaDamage']+1.e-7))
+    return max(1,int(.245*target_hp/maximum))

@@ -137,6 +137,22 @@ def release_window(torpedo, manual, approach, attack_speed, along, eta, fall, no
     return marker,marker+fall
 
 
+def approach_time(manual, marker, distance, attack_speed, along, flight):
+    """Empirical lock-to-pattern interval for 1219756 strike aircraft.
+
+    The attack speed is the unmodified speed in scene units per second.
+    Marker times over a second identify patterns already issued at lock.
+    """
+    if marker>1. or distance<=0. or attack_speed<=0.:
+        return 0.
+    if manual:
+        return distance/float(attack_speed)+2.5/7.
+    # Moving targets need an additional allowance for the final run and
+    # payload flight. Bound the projection for exceptional scripted speeds.
+    along = min(along,.5*attack_speed)
+    return max(0.,(distance+along*(flight+1.5)+.5*attack_speed)/(attack_speed-along))
+
+
 def torpedo_clock(limit, speed, arming):
     """Air-torpedo stop report, last swept position and fuse, all in seconds."""
     ticks = int(math.floor(7.*limit/speed))

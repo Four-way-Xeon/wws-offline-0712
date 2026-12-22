@@ -10,6 +10,17 @@ import arena_air_model as air
 
 
 class AirPatternTests(unittest.TestCase):
+    def test_final_leg_precedes_the_drop_window_and_projects_velocity(self):
+        t = air.approach_time
+        self.assertAlmostEqual(t(True,.4,24.,12.,0.,10.),2.+2.5/7.)
+        self.assertAlmostEqual(t(True,.4,24.,12.,3.,4.),t(True,.4,24.,12.,0.,10.))
+        self.assertEqual(t(False,13./7.,22.,14.,-2.,10.),0.)
+        self.assertEqual(t(True,.4,0.,14.,0.,10.),0.)
+        self.assertEqual(t(False,.4,1.,0.,0.,10.),0.)
+        times = [t(False,3./7.,25.,14.,v,9.) for v in (-1.,0.,1.)]
+        self.assertTrue(0.<times[0]<times[1]<times[2])
+        self.assertEqual(t(False,.4,25.,14.,100.,9.),t(False,.4,25.,14.,7.,9.))
+
     def test_release_window_uses_relative_motion_and_preserves_manual_torpedo_time(self):
         # The target vector precedes confirmation by the falling delay.
         marker,end = air.release_window(True,True,25.,14.,0.,12.,.3,.7)

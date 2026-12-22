@@ -269,6 +269,32 @@ class NativeOrders(unittest.TestCase):
             else:
                 self.assertEqual(times[130],times[133])
 
+    def test_manual_torpedo_run_includes_flight_between_lock_and_pattern(self):
+        a = self.a
+        a.patrol_at = self.d.next_bot = 999.
+        self.assertTrue(self.post(2,ATTACK_GROUND,POINT,0,0.,50.,0))
+        frames = {}
+        positions = []
+        for step in xrange(1,21*50):
+            for m in a.tick(self.w,step/21.):
+                if m['id']==83 and ord(raw(m)[0])==2:
+                    key = ord(raw(m)[1])
+                    if key in (5,4,6):
+                        self.assertNotIn(key,frames)
+                        frames[key] = step
+            if 5 in frames:
+                positions.append(a.groups[2]['pos'])
+            if 6 in frames:
+                break
+        # PJAB003 ground drops have a roughly 2.1 s run before the
+        # 0.7 s drop window. The original entry calculation cut it short.
+        self.assertAlmostEqual((frames[4]-frames[5])/21.,2.1,delta=.2)
+        self.assertAlmostEqual((frames[6]-frames[4])/21.,.7,delta=.05)
+        remaining = [distance(pos,(0.,0.,50.)) for pos in positions]
+        self.assertTrue(all(a>=b for a,b in zip(remaining,remaining[1:])))
+        self.assertGreater(len(set(remaining)),8)
+        self.assertAlmostEqual(remaining[-1],46.+12.26)
+
     def test_queued_return_notice_waits_until_the_waypoint_is_done(self):
         a = self.a
         a.patrol_at = self.d.next_bot = 999.

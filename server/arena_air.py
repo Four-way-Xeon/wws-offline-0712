@@ -11,7 +11,7 @@ from collections import Counter
 from arena_codec import message, select
 from arena_air_model import bomb_offsets, lane_offset, fighter_contact, losses as roll_losses, FIGHT_RATE
 from arena_air_model import aa_losses, aura_strength, recover
-from arena_air_model import air_torpedo_power, bomb_power, landing_approach, release_window
+from arena_air_model import air_torpedo_power, bomb_power, landing_approach, release_window, approach_time
 from arena_effects import (CATALOG as FLIGHT_DATA, SCALE, direction, distance as _distance,
                            shift, inside_ocean, spawn_positions)
 from port_ships import SHIPS, _installed
@@ -1316,6 +1316,14 @@ class AirWing(object):
                               params.get('baseAttack',params['attack'])*SCALE,along,eta,
                               fall,params['releaseTime'][manual])
 
+    @staticmethod
+    def _approach_time(group,manual,yaw,velocity,eta,marker):
+        params = group['params']
+        drop = (params.get('aimedDrop') if manual else None) or params['drop']
+        along = velocity[0]*math.sin(yaw)+velocity[1]*math.cos(yaw)
+        speed = params.get('baseAttack',params['attack'])*SCALE
+        return approach_time(manual,marker,params['entry'][manual]-drop,speed,along,eta)
+
     def _lead(self,group,goal):
         # A user angle points from the goal back towards the approach.
         # A value of 255 requests the native automatic direction.
@@ -1350,12 +1358,12 @@ class AirWing(object):
             yaw = group.setdefault('bearing',direction(group['pos'],target))
         if not manual:
             vx,vz = ship['velocity']
-            travel = max(0.,params['entry'][0]-offset)/(params['attack']*SCALE)
             marker,window = self._release_window(group,False,yaw,(vx,vz),delay)
+            travel = self._approach_time(group,False,yaw,(vx,vz),delay,marker)
             if torpedo:
-                lead = delay+(window if marker>1. else max(travel,window))
+                lead = delay+travel+window
             else:
-                lead = (0. if marker>1. else travel)+window+1./7.
+                lead = travel+window+1./7.
                 lead += params['interval'][0]*((group['count']-1)//2)
             target = self._inside_map((target[0]+vx*lead,0.,target[2]+vz*lead))
         return shift(target,yaw,-offset),target,yaw,delay
@@ -1495,8 +1503,16 @@ class AirWing(object):
             if self.clock>=s['until'] and not s['remaining']:
                 self._after_attack(w,out,group)
             return
-        # Locked final leg. The target and direction are immutable here.
-        pos,arrived = _advance(group,s['prime'],params['attack']*SCALE*dt,params['height'][manual])
+        # Keep the locked reticle and model offsets fixed. Interpolate the
+        # final leg over the fitted time without pausing at the pattern.
+        if 'prepare_at' in s:
+            remaining = s['prepare_at']-self.clock
+            length = _distance(group['pos'],s['prime'])
+            step = length*min(1.,dt/max(dt,remaining+dt))
+            pos,_ = _advance(group,s['prime'],step,params['height'][manual])
+            arrived = remaining<=1.e-8
+        else:
+            pos,arrived = _advance(group,s['prime'],params['attack']*SCALE*dt,params['height'][manual])
         if pos!=group['pos']:
             _path(w,out,group,pos,min(dt,.5),yaw)
         if arrived:
@@ -1535,8 +1551,12 @@ class AirWing(object):
         center = shift(release,yaw,-origin)
         prime = center
         window = None if fighter else self._release_window(group,manual,yaw,(vx,vz),delay)
-        if group['kind']=='Bomber' and window[0]<=1.:
-            prime = shift(center,yaw,-min(_distance(entry,center),window[1]*rate))
+        if window:
+            travel = self._approach_time(group,manual,yaw,(vx,vz),delay,window[0])
+            if group['kind']=='Bomber' and travel>0.:
+                # Divide the existing segment in time, not by subtracting
+                # the payload window from the lock-to-pattern interval.
+                prime = shift(center,yaw,-_distance(entry,center)*window[1]/(travel+window[1]))
         group['strike'] = dict(phase='locked',manual=manual,prime=prime,center=center,
                              window=window,
                              locked_pos=target if manual or group['kind']=='Dive' else ship['position'],
@@ -1554,17 +1574,21 @@ class AirWing(object):
         if fighter:
             out.append(w.method('Avatar','receive_squadronFormation',[key,FORM_STRAFE_ENTRY]))
         out.append(w.method('Avatar','receive_squadronNotify',[index,LOCK_ATTACK]))
-        if window and window[0]>1.:
-            self._prime(w,out,group)
+        if window:
+            if travel>0.:
+                group['strike']['prepare_at'] = self.clock+travel
+            else:
+                self._prime(w,out,group)
 
     def _move(self, w, out, group):
         """Keep the scene path and minimap in sync, including idle orbits."""
         dt = self.clock - group['sample']
         route = group['route']
         strike = group.get('strike')
-        # Release deadlines can fall between movement samples.
-        due = (strike and strike['phase']=='dropping' and
-               self.clock+1.e-8 >= strike.get('aim_at',strike['until']))
+        # Preparation and release can fall between movement samples.
+        due = strike and (
+            (strike['phase']=='locked' and 'prepare_at' in strike and self.clock+1.e-8>=strike['prepare_at'])
+            or (strike['phase']=='dropping' and self.clock+1.e-8>=strike.get('aim_at',strike['until'])))
         if dt<=0. or dt < SAMPLE_INTERVAL and not due:
             return
         group['sample'] = self.clock

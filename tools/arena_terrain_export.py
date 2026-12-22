@@ -30,7 +30,7 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-def resources(client, name):
+def resources(client, name, select=None):
     package = 'spaces_'+name
     with open(os.path.join(client,'bin','1219756','idx',package+'.idx'),'rb') as stream:
         index = stream.read()
@@ -45,13 +45,16 @@ def resources(client, name):
         for pos in range(16+files_at,16+files_at+48*count,48):
             key,_,offset,compression,_,size,crc,length = struct.unpack_from('<3Q4IQ',index,pos)
             name,parent = table[key]
-            if name!='space.settings' and not CHUNK_FILE.match(name):
+            if select is None and name!='space.settings' and not CHUNK_FILE.match(name):
                 continue
             parts = [name]
             while parent in table:
                 folder,parent = table[parent]
                 parts.insert(0,folder)
-            if len(parts)!=3 or parts[0]!='spaces':
+            if select is None:
+                if len(parts)!=3 or parts[0]!='spaces':
+                    continue
+            elif not select(parts):
                 continue
             require(compression in (0,5),'Unexpected compression '+name)
             stream.seek(offset)
@@ -59,7 +62,7 @@ def resources(client, name):
             if compression:
                 raw = zlib.decompress(raw,-15)
             require(len(raw)==length and zlib.crc32(raw)&0xffffffff==crc,'Resource CRC mismatch '+name)
-            yield '/'.join(parts[:2]),name,raw
+            yield '/'.join(parts[:-1]),name,raw
 
 
 def paeth(left, above, corner):
@@ -187,7 +190,8 @@ def signed_hex(value):
     return number if number<0x8000 else number-0x10000
 
 
-def build(client,package,air_coast=False):
+def build(client,package,air_coast=False,air_rocks=False):
+    air_coast = air_coast or air_rocks
     map_name,settings,tiles = None,None,{}
     coast = {}
     for path,name,raw in resources(client,package):
@@ -225,6 +229,9 @@ def build(client,package,air_coast=False):
                      nativeTerrainEnabled=settings.findtext('terrain/enabled','').strip()=='true')
     if air_coast:
         row['airCoast'] = coast
+    if air_rocks:
+        from arena_rock_export import build_rocks
+        row['airRocks'] = build_rocks(client,package,map_name,resources,row['bounds'])
     return map_name,row
 
 
@@ -233,9 +240,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output',nargs='?',default=os.path.join(ROOT,'server','data','arena_terrain.json'))
     parser.add_argument('--air-coast',action='store_true',help='add full-resolution air torpedo intersections')
+    parser.add_argument('--air-rocks',action='store_true',help='also trace air torpedoes against shoreline rocks (implies --air-coast)')
     args = parser.parse_args()
     client = os.path.join(ROOT,'server','client')
-    maps = dict(build(client,name,args.air_coast) for name in PACKAGES)
+    maps = dict(build(client,name,args.air_coast,args.air_rocks) for name in PACKAGES)
     with open(args.output,'w') as stream:
         json.dump(dict(version=1,maps=maps),stream,separators=(',',':'),sort_keys=True)
         stream.write('\n')

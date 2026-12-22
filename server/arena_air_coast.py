@@ -3,6 +3,7 @@ from array import array
 import base64
 from collections import OrderedDict
 import math
+import struct
 import sys
 import zlib
 
@@ -67,11 +68,73 @@ def _tile_hit(tile,x,z,dx,dz,y):
     return None
 
 
+def _outlines(encoded):
+    """Decode an optional tile of closed shoreline sections at trail depth."""
+    raw = zlib.decompress(base64.b64decode(encoded))
+    offset = 0
+    result = []
+    while offset<len(raw):
+        if offset+2>len(raw):
+            raise ValueError('Short rock header')
+        count = struct.unpack_from('<H',raw,offset)[0]
+        offset += 2
+        end = offset+8*count
+        if count<3 or end>len(raw):
+            raise ValueError('Invalid rock outline')
+        points = [struct.unpack_from('<ff',raw,i) for i in range(offset,end,8)]
+        xx,zz = zip(*points)
+        result.append((min(xx),max(xx),min(zz),max(zz),points))
+        offset = end
+    return result
+
+
+def _rock_hit(outlines,x,z,dx,dz,first):
+    """Clip against closed outlines. Include an origin on or inside a rock."""
+    west,east = sorted((x,x+dx))
+    south,north = sorted((z,z+dz))
+    for xmin,xmax,zmin,zmax,points in outlines:
+        if west>xmax or east<xmin or south>zmax or north<zmin:
+            continue
+        inside = False
+        a,b = points[-1]
+        for u,v in points:
+            ex,ez = u-a,v-b
+            rx,rz = a-x,b-z
+            cross = rx*ez-rz*ex
+            if abs(cross)<1.e-10 and rx*(u-x)+rz*(v-z)<=0.:
+                return 0.
+            if (b>z)!=(v>z) and cross/ez>0.:
+                inside = not inside
+            det = dx*ez-dz*ex
+            if det:
+                t = cross/det
+                if 0.<=t<=1. and (first is None or t<first) and 0.<=(rx*dz-rz*dx)/det<=1.:
+                    first = t
+            a,b = u,v
+        if inside:
+            return 0.
+    return first
+
+
 class AirCoast(object):
     """Lazy cache of sparse 100-unit tiles. Heights are signed millimetres."""
-    def __init__(self,records):
+    def __init__(self,records,rocks=None):
         self.tiles = dict((tuple(map(int,key.split(','))),v) for key,v in records.items())
         self.cache = OrderedDict()
+        self.rock_depth = rocks['depth'] if rocks else None
+        items = rocks['tiles'] if rocks else {}
+        self.rocks = dict((tuple(map(int,key.split(','))),v) for key,v in items.items())
+        self.rock_cache = OrderedDict()
+
+    def _rocks(self,key):
+        if key in self.rock_cache:
+            outlines = self.rock_cache.pop(key)
+        else:
+            outlines = _outlines(self.rocks[key])
+        self.rock_cache[key] = outlines
+        if len(self.rock_cache)>12:
+            self.rock_cache.popitem(last=False)
+        return outlines
 
     def _tile(self,key):
         if key not in self.tiles:
@@ -109,11 +172,15 @@ class AirCoast(object):
             mid = .5*(lo+hi)
             i,j = int(math.floor(x+mid*dx)),int(math.floor(z+mid*dz))
             tile = self._tile((i,j))
-            if tile is None:
-                continue
-            n = tile[0]
-            t = _tile_hit(tile,(x+lo*dx-i)*n,(z+lo*dz-j)*n,
-                          dx*(hi-lo)*n,dz*(hi-lo)*n,start[1]*1000.)
+            t = None
+            if tile is not None:
+                n = tile[0]
+                t = _tile_hit(tile,(x+lo*dx-i)*n,(z+lo*dz-j)*n,
+                              dx*(hi-lo)*n,dz*(hi-lo)*n,start[1]*1000.)
+            if (i,j) in self.rocks and abs(start[1]+self.rock_depth)<1.e-6:
+                u,v = start[0]-100.*i,start[2]-100.*j
+                ex,ez = end[0]-start[0],end[2]-start[2]
+                t = _rock_hit(self._rocks((i,j)),u+lo*ex,v+lo*ez,ex*(hi-lo),ez*(hi-lo),t)
             if t is not None:
                 fraction = lo+(hi-lo)*t
                 return tuple(a+(b-a)*fraction for a,b in zip(start,end))

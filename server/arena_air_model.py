@@ -155,7 +155,9 @@ def approach_time(manual, marker, distance, attack_speed, along, flight):
 
 def torpedo_clock(limit, speed, arming):
     """Air-torpedo stop report, last swept position and fuse, all in seconds."""
-    ticks = int(math.floor(7.*limit/speed))
+    # Empirical quantization of range only. Exact sevenths overrun 107
+    # units at 35 knots by one sample. Motion still advances in sevenths.
+    ticks = int(math.floor(limit/(.1429*speed)))
     return ticks/7., max(0,ticks-1)/7., arming+1./7. if arming else 0.
 
 

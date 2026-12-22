@@ -53,9 +53,9 @@ class Terrain(object):
         if len(grid)!=width*depth:
             raise ValueError('Incorrect terrain sample count')
         terrain = cls(row['bounds'],row['shape'],row['step'],grid)
-        if row.get('airCoast'):
+        if row.get('airCoast') or row.get('airRocks'):
             from arena_air_coast import AirCoast
-            terrain.air_coast = AirCoast(row['airCoast'])
+            terrain.air_coast = AirCoast(row.get('airCoast',{}),row.get('airRocks'))
         return terrain
 
     def height(self,x,z):

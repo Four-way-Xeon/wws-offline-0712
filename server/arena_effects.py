@@ -446,6 +446,7 @@ class Effects(object):
             trail = dict(paramsID=item,pos=pos,dir=vector,ownerID=owner,salvoID=self.volley,skinID=0)
             seconds = travel
             shore = None
+            expiry = None
             precise = coast is not None and -1.<=pos[1]<=0.
             stop_at = report
             if self.terrain is not None:
@@ -464,11 +465,15 @@ class Effects(object):
                     # Stop physical movement immediately. Only the report waits
                     # for the next replay sample plus one step, bounded by range.
                     stop_at = min(report,(math.ceil(7.*seconds)+1.)/7.) if precise else seconds
+                    if precise and stop_at==report:
+                        # Expiry wins the notification tie. Keep the shorter
+                        # physical sweep so a hull behind land cannot be hit.
+                        expiry = end
             published = self.torpedo_visible is None or self.torpedo_visible(owner,item,pos)
             key = self._add(owner, TORPEDO, power, 0., pos, now + stop_at,
                             source, True, vector=vector, born=now, armed=now + arming,
                             item=item,trail=trail,published=published,shore=shore,travel_until=now+seconds,
-                            air_coast=precise and shore is not None,**rules)
+                            air_coast=precise and shore is not None,air_expiry=expiry,**rules)
             trail['shotID'] = key
             if published:
                 trails.append(trail)
@@ -750,8 +755,12 @@ class Effects(object):
                 if event['kind']==TORPEDO and event['source']=='air' and not inside:
                     if contacts:
                         hit_type = (HIT_ENTITY << 2) | 1
+                    elif event.get('air_expiry') is not None:
+                        point,hit_type = event['air_expiry'],NO_HIT
                     elif land is None:
                         hit_type = NO_HIT
+                    elif event.get('air_coast') and deadline<event['armed']:
+                        hit_type = (HIT_GROUND << 2) | 1
                 stops.append(dict(pos=point, ownerID=event['owner'], shotID=event['shot'],
                                   hitType=hit_type))
             elif not event['graphic'] and event.get('item'):

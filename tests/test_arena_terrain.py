@@ -66,6 +66,55 @@ class SurfaceEffects(unittest.TestCase):
         self.assertEqual([(s['pos'],s['hitType']) for s in self.stops],[((0.,-.14,4.2),8)])
         self.assertFalse(self.events.pending)
 
+    def test_airborne_expiry_wins_a_tie_without_sweeping_through_land(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return (start[0],start[1],float(start[0]))
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        # A range of 21.5 gives 21 reporting steps and 20 units of travel.
+        points = [(x,-.14,0.) for x in (18.9,19.,19.1,19.9)]
+        self.events.trails(2.,PLAYER,points[0],0.,1,7.,0.,4,50,0.,'air',21.5,points)
+        for event,point in zip(self.events.pending,points):
+            self.assertAlmostEqual(event['travel_until'],2.+point[0]/7.)
+        self.assertFalse(self.events.resolve_many(5.,[])[1])
+        stops = sorted(self.stops,key=lambda s:s['shotID'])
+        self.assertEqual([s['hitType'] for s in stops],[8,8,0,0])
+        self.assertEqual([s['pos'][2] for s in stops],[18.9,19.,20.,20.])
+
+    def test_airborne_expiry_never_hits_an_actor_behind_the_rock(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return (start[0],start[1],19.25)
+        class Actor(object):
+            def __init__(self,key,team,z):
+                self.identity,self.team,self.hp = key,team,100
+                self.position,self.yaw = (0.,0.,z),0.
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        start = (0.,-.14,0.)
+        owner = Actor(PLAYER,0,-20.)
+        for i,z in enumerate((19.5,19.)):
+            self.events.trails(0.,PLAYER,start,0.,1,7.,0.,1,50,0.,'air',21.5,[start])
+            hits = self.events.resolve_many(4.,[owner,Actor(2001+i,1,z)])[1]
+            self.assertEqual(bool(hits),z<19.25)
+        self.assertEqual([s['hitType'] for s in self.stops],[0,12])
+
+    def test_airborne_quiet_shore_stop_uses_the_reported_step(self):
+        import copy
+        class Coast(object):
+            def contact(self,start,end):
+                return (start[0],start[1],float(start[0]))
+        self.events.terrain = copy.copy(self.events.terrain)
+        self.events.terrain.air_coast = Coast()
+        points = [(x,-.14,0.) for x in (1.,6.8,9.)]
+        self.events.trails(0.,PLAYER,points[0],0.,1,7.,1.,3,50,0.,'air',35.,points)
+        self.assertFalse(self.events.resolve_many(6.,[])[1])
+        self.assertEqual([s['hitType'] for s in self.stops],[9,8,8])
+        self.assertFalse(self.events.impacts)
+
     def test_airborne_coast_does_not_change_surface_torpedoes_or_reveal_stopped_tracks(self):
         import copy
         class Coast(object):

@@ -70,6 +70,13 @@ class AirPatternTests(unittest.TestCase):
         self.assertEqual(air.torpedo_clock(10., 4., 1.3), (17./7, 16./7, 1.3+1./7))
         self.assertEqual(air.torpedo_clock(1., 30., 0.), (0., 0., 0.))
 
+    def test_air_range_rounds_only_when_counting_samples(self):
+        scale = 2.61*1.852/54.
+        for limit,knots,ticks in ((107.,35.,238),(85.6,40.,167),(112.,35.,250),
+                                  (80.,53.,118),(109.8,36.5,235)):
+            report,last,arming = air.torpedo_clock(limit,knots*scale,3.5)
+            self.assertEqual((report,last,arming),(ticks/7.,(ticks-1)/7.,3.5+1./7.))
+
     def test_landing_speed_and_minimum(self):
         self.assertAlmostEqual(air.landing_approach(50.,7.),50./7.)
         self.assertEqual(air.landing_approach(10.,7.),4.)
